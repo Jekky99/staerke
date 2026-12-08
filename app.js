@@ -2139,7 +2139,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 13</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 14</p>`;
 }
 
 // ---------- views registry ----------

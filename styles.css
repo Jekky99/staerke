@@ -27,7 +27,7 @@ LAYOUT  one column, max 560px, bottom tab bar with a raised "Ruhe" button
   --safe-t: env(safe-area-inset-top, 0px);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0f1214;
     --surface: #181c20;
     --ink: #e9ecee;
@@ -39,6 +39,19 @@ LAYOUT  one column, max 560px, bottom tab bar with a raised "Ruhe" button
     --ok: #5cc28a;
   }
 }
+:root[data-theme="dark"] {
+    --bg: #0f1214;
+    --surface: #181c20;
+    --ink: #e9ecee;
+    --muted: #9aa2a9;
+    --line: #2a3035;
+    --accent: #43b5bc;
+    --accent-ink: #052326;
+    --accent-soft: #15302f;
+    --ok: #5cc28a;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; }
 html { scroll-padding-top: 16px; }
@@ -397,7 +410,8 @@ body.resting main { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 120px); 
 
 /* Zeitstrahl: lanes on one time axis */
 :root { --zt-ans: #c4561d; --zt-train: var(--accent); --zt-med: #6a58cf; --zt-dank: #2d8a57; --zt-inne: #3b78bd; }
-@media (prefers-color-scheme: dark) { :root { --zt-ans: #f29a55; --zt-med: #a99ff2; --zt-dank: #5cc28a; --zt-inne: #7fb2ea; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --zt-ans: #f29a55; --zt-med: #a99ff2; --zt-dank: #5cc28a; --zt-inne: #7fb2ea; } }
+:root[data-theme="dark"] { --zt-ans: #f29a55; --zt-med: #a99ff2; --zt-dank: #5cc28a; --zt-inne: #7fb2ea; }
 .zt-modes { margin-bottom: 8px; }
 .zt-modes .chip { flex: 1; }
 .zt-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }

@@ -2004,10 +2004,34 @@ function calUrl(r) {
   const p = new URLSearchParams({ action: 'TEMPLATE', text: REM_TEXT[r.k], dates: `${f(d)}/${f(e)}`, details: `Öffnen: ${link}`, recur: rule, ctz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin' });
   return 'https://calendar.google.com/calendar/render?' + p.toString();
 }
+// ---------- appearance: light, dark or like the phone (stored on this device only) ----------
+const THEMES = { auto: 'Wie das Handy', light: 'Hell', dark: 'Dunkel' };
+function themeNow() { try { const t = localStorage.getItem('sv-theme'); return THEMES[t] ? t : 'auto'; } catch (e) { return 'auto'; } }
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t === 'auto') delete root.dataset.theme; else root.dataset.theme = t;
+  // status bar color follows the choice
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+    const dark = m.getAttribute('media') ? m.getAttribute('media').includes('dark') : m.dataset.dark === '1';
+    if (!m.dataset.orig) { m.dataset.orig = m.getAttribute('content'); m.dataset.dark = dark ? '1' : '0'; m.dataset.media = m.getAttribute('media') || ''; }
+    if (t === 'auto') { m.setAttribute('media', m.dataset.media); m.setAttribute('content', m.dataset.orig); }
+    else { m.removeAttribute('media'); m.setAttribute('content', t === 'dark' ? '#0f1214' : '#0e6b73'); }
+  });
+}
+applyTheme(themeNow());
+function themeChips() {
+  const cur = themeNow();
+  return `<div class="chips">${Object.entries(THEMES).map(([k, n]) => `<button class="chip ${cur === k ? 'on' : ''}" data-a="theme" data-v="${k}">${n}</button>`).join('')}</div>`;
+}
 function vEinstellungen() {
   const st = S.settings;
   return `
   <h1>Einstellungen</h1>
+  <h2>Darstellung</h2>
+  <article class="card">
+    ${themeChips()}
+    <p class="tiny" style="margin-bottom:0">„Wie das Handy“ folgt dem dunklen Modus von Android, auch automatisch abends.</p>
+  </article>
   <h2>Erinnerungen</h2>
   <article class="card">
     <p class="small">Web-Apps können sich auf Android nicht zuverlässig selbst zu festen Zeiten melden. Deshalb kommen die Erinnerungen aus deinem <b>Google Kalender</b>: Tippst du auf die Benachrichtigung und dann auf den Link im Termin, öffnet sich direkt der richtige Bildschirm.</p>
@@ -2069,7 +2093,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 10</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 11</p>`;
 }
 
 // ---------- views registry ----------
@@ -2222,6 +2246,7 @@ const ACT = {
   restAdd: () => { if (REST) { REST.end += 30000; REST.rang = false; tickRest(); } },
   restSkip: () => { REST = null; tickRest(); },
   medMin: (d) => { MEDSEL.min = Number(d.v); render(); },
+  theme: (d) => { if (!THEMES[d.v]) return; try { if (d.v === 'auto') localStorage.removeItem('sv-theme'); else localStorage.setItem('sv-theme', d.v); } catch (e) {} applyTheme(d.v); render(); },
   medMode: (d) => { if (!MODES[d.v]) return; MEDSEL.mode = d.v; render(); },
   medDefault: () => { if (MEDSEL.min) S.settings.medMin = MEDSEL.min; if (MEDSEL.mode) S.settings.medMode = MEDSEL.mode; changed(); save(); toast('Als Standard gespeichert'); render(); },
   medStart: () => {

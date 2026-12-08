@@ -455,8 +455,8 @@ function startWorkout(day, before) {
 }
 
 // ---------- router ----------
-const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit', 'bilder', 'plaene'];
-const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'med', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training' };
+const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit', 'bilder', 'plaene', 'lesen'];
+const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'med', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training', lesen: 'tagebuch' };
 let route = 'heute', lastRoute = null;
 const ENTER = {
   tagebuch: () => { jDate = jPending && jPending <= today() ? jPending : today(); jPending = null; jStep = 0; },
@@ -914,12 +914,12 @@ function vTagebuch() {
   const head = `<div class="chips"><button class="chip ${isToday ? 'on' : ''}" data-a="jDate" data-v="0">Heute</button><button class="chip ${d === yest ? 'on' : ''}" data-a="jDate" data-v="-1">Gestern</button>
       <label class="chip jpick-chip ${older ? 'on' : ''}">${older ? fmtShort(d) : 'Früher'}<input type="date" data-f="jPick" max="${today()}" value="${esc(d)}" aria-label="Anderen Tag wählen"></label></div>
     <div class="progress">${Array.from({ length: steps }, (_, i) => `<i class="${i <= jStep ? 'on' : ''}"></i>`).join('')}</div>
-    <div class="row" style="justify-content:flex-end;margin-top:-6px"><button class="link tiny" data-a="jShort">${jShort ? 'Alle 3 Fragen' : 'Kurz-Modus'}</button></div>`;
+    <div class="row between" style="margin-top:-6px"><a class="link tiny" href="#lesen">Nachlesen ›</a><button class="link tiny" data-a="jShort">${jShort ? 'Alle 3 Fragen' : 'Kurz-Modus'}</button></div>`;
   if (jStep >= steps) {
     const g = randomGem(d);
     return `${head}<h1>Gespeichert ✓</h1><p class="lead">Danke dir. Das ist Training für den Blick, genau wie die Sätze im Gym.</p>
       ${g ? `<h2>Aus deiner Schatzkiste</h2>${gemHTML(g)}` : ''}
-      <button class="btn block mt" data-a="jEdit">Noch etwas ändern</button><a class="link" href="#heute">Zurück zu Heute</a>`;
+      <button class="btn block mt" data-a="jEdit">Noch etwas ändern</button><div class="row between"><a class="link" href="#heute">Zurück zu Heute</a><a class="link" href="#lesen">Alle Einträge nachlesen</a></div>`;
   }
   // only now create the entry so opening the screen does not leave empty entries
   const j = S.journal[d] || { alt: ['', '', ''] };
@@ -940,6 +940,50 @@ function vTagebuch() {
     <div class="ladder" style="display:grid;gap:8px;margin:10px 0">${LADDER.map((l, i) => `<button class="chip ${j.step === i + 1 ? 'on' : ''}" data-a="jStepSel" data-v="${i + 1}"><b>${i + 1}</b>${l}</button>`).join('')}</div>
     <label class="f" for="je">Was hatte ich erwartet?</label><input type="text" id="je" data-f="j" data-k="expect" value="${esc(j.expect)}" placeholder="z. B. Der ignoriert mich">
     <label class="f" for="jc">Was ist wirklich passiert?</label><textarea id="jc" data-f="j" data-k="contact">${esc(j.contact)}</textarea>${nav}`;
+}
+
+// ---------- NACHLESEN: all journal entries, newest first, by month, with search ----------
+let lesQuery = '', lesShow = 60, lesY = 0;
+// text with the search term marked; every piece is escaped
+function hl(text, q) {
+  const t = str(text);
+  if (!q) return esc(t);
+  const lo = t.toLowerCase(), ql = q.toLowerCase();
+  let out = '', i = 0, k;
+  while ((k = lo.indexOf(ql, i)) >= 0) { out += esc(t.slice(i, k)) + '<mark>' + esc(t.slice(k, k + q.length)) + '</mark>'; i = k + q.length; }
+  return out + esc(t.slice(i));
+}
+const jText = (j) => [j.person, j.meaning, j.negative, ...(j.alt || []), j.expect, j.contact, j.step ? LADDER[j.step - 1] : ''].map(str).join(' ').toLowerCase();
+function lesEntries(q) {
+  const ql = q.trim().toLowerCase();
+  return Object.entries(S.journal).filter(([, j]) => jFilled(j) && (!ql || jText(j).includes(ql))).sort((x, y) => (x[0] < y[0] ? 1 : -1));
+}
+function lesEntryHTML(d, j, q) {
+  const alts = (j.alt || []).map(str).filter((x) => x.trim());
+  const parts = [];
+  if (str(j.person).trim() || str(j.meaning).trim()) parts.push(`<div class="les-q">Ein Mensch</div>${str(j.person).trim() ? `<p>${hl(j.person, q)}</p>` : ''}${str(j.meaning).trim() ? `<p class="muted">${hl(j.meaning, q)}</p>` : ''}`);
+  if (str(j.negative).trim() || alts.length) parts.push(`<div class="les-q">Negativ gesehen</div>${str(j.negative).trim() ? `<p>${hl(j.negative, q)}</p>` : ''}${alts.length ? `<ul class="les-alt">${alts.map((x) => `<li>${hl(x, q)}</li>`).join('')}</ul>` : ''}`);
+  if (j.step || str(j.expect).trim() || str(j.contact).trim()) parts.push(`<div class="les-q">Kontakt${j.step ? ` · Stufe ${j.step}: ${hl(LADDER[j.step - 1], q)}` : ''}</div>${str(j.expect).trim() ? `<p><span class="muted">Erwartet:</span> ${hl(j.expect, q)}</p>` : ''}${str(j.contact).trim() ? `<p><span class="muted">Passiert:</span> ${hl(j.contact, q)}</p>` : ''}`);
+  return `<article class="card les"><div class="row between"><b>${fmtDate(d)}</b><button class="link tiny" data-a="lesOpen" data-i="${d}">Bearbeiten</button></div>${parts.join('')}</article>`;
+}
+function lesList() {
+  const all = lesEntries(lesQuery), list = all.slice(0, lesShow), q = lesQuery.trim();
+  if (!all.length) return `<p class="empty">${q ? 'Nichts gefunden.' : 'Noch keine Einträge. Was du im Tagebuch schreibst, kannst du hier später nachlesen.'}</p>`;
+  let mon = '', html = `<p class="tiny">${all.length} ${all.length === 1 ? 'Eintrag' : 'Einträge'}${q ? ` mit „${esc(q)}“` : ''}</p>`;
+  list.forEach(([d, j]) => {
+    const m = d.slice(0, 7);
+    if (m !== mon) { mon = m; html += `<h2 class="les-mon">${MON[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}</h2>`; }
+    html += lesEntryHTML(d, j, q);
+  });
+  if (all.length > list.length) html += `<button class="btn ghost block" data-a="lesMore">Ältere zeigen (${all.length - list.length})</button>`;
+  return html;
+}
+function vLesen() {
+  return `
+  <h1>Tagebuch nachlesen</h1>
+  <p class="lead small">Alle Einträge, die neuesten oben.</p>
+  <input type="search" placeholder="Suchen, z. B. einen Namen …" value="${esc(lesQuery)}" data-f="lesQ" aria-label="Im Tagebuch suchen">
+  <div id="leslist" class="mt">${lesList()}</div>`;
 }
 
 // ---------- RÜCKBLICK ----------
@@ -1958,6 +2002,7 @@ function vMehr() {
     ['plaene', 'Trainingspläne', esc(curPlan().name)],
     ['bilder', 'Motivationsbilder', imgs().length ? `${imgs().length} ${imgs().length === 1 ? 'Bild' : 'Bilder'} · stehen auf „Heute“ oben` : 'Eigene Bilder hochladen'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
+    ['lesen', 'Tagebuch nachlesen', `${Object.values(S.journal).filter(jFilled).length} Einträge zum Durchblättern`],
     ['schatz', 'Schatzkiste', `${gems().length} gute Momente mit Menschen`],
     ['verlauf', 'Verlauf', 'Anspannung, Kraft, Wochen'],
     ['moment', 'Moment festhalten', 'Nach Wut oder Beinahe-Ausbruch'],
@@ -2094,11 +2139,11 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 12</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 13</p>`;
 }
 
 // ---------- views registry ----------
-const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit, bilder: vBilder, plaene: vPlaene };
+const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit, bilder: vBilder, plaene: vPlaene, lesen: vLesen };
 const AFTER = {
   ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { const l = S.calm[S.calm.length - 1]; if (!l || Date.now() - l.ts > 120e3) { S.calm.push({ ts: Date.now(), logged: false }); save(); } AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
@@ -2106,6 +2151,8 @@ const AFTER = {
   heute: () => fillMedia(),
   bilder: () => fillMedia(),
   zeit: () => ztChart(),
+  // back from editing an entry: same place in the list
+  lesen: () => { if (lesY) { const y = lesY; lesY = 0; setTimeout(() => window.scrollTo(0, y), 0); } },
   einstellungen: () => {
     const el = $('#persist');
     if (!navigator.storage || !navigator.storage.persisted) { el.textContent = 'unbekannt'; return; }
@@ -2174,6 +2221,8 @@ const ACT = {
   ztGo: (d) => { if (!isDay(d.i) || !ZT_MODES.some((m) => m[0] === d.v)) return; ZT.mode = d.v; ZT.d = d.i > today() ? today() : d.i; if (d.v === 'monat') { const p = ztPeriod(); ZT.d = ztPick(p.from, p.to); } render(); window.scrollTo(0, 0); },
   ztToday: () => { ZT.d = today(); render(); },
   ztJ: (d) => { if (!isDay(d.i)) return; jPending = d.i; go('tagebuch'); },
+  lesOpen: (d) => { if (!isDay(d.i)) return; lesY = window.scrollY; jPending = d.i; go('tagebuch'); },
+  lesMore: () => { const y = window.scrollY; lesShow += 60; $('#leslist').innerHTML = lesList(); window.scrollTo(0, y); },
   medSrc: (d) => { if (d.v !== 'timer' && d.v !== 'audio') return; S.settings.medSrc = d.v; audEditing = false; save(); render(); },
   audPlay: (d) => audStart(d.i),
   audToggle: () => { if (!AUD) return; if (AUD.el.paused) AUD.el.play().catch(() => toast('Abspielen nicht möglich')); else AUD.el.pause(); },
@@ -2773,6 +2822,7 @@ const FIELD = {
   j: (v, d) => { const j = jEntry(); j[d.k] = v; touch(j, d.k); saveSoon(); },
   jAlt: (v, d) => { const j = jEntry(); j.alt = j.alt || ['', '', '']; j.alt[Number(d.i)] = v; touch(j, 'alt'); saveSoon(); },
   rv: (v, d) => { const wk = reviewWeek(); S.reviews[wk] = S.reviews[wk] || {}; S.reviews[wk][d.k] = v; touch(S.reviews[wk], d.k); saveSoon(); },
+  lesQ: (v) => { lesQuery = v.slice(0, 80); lesShow = 60; $('#leslist').innerHTML = lesList(); },
   gemQ: (v) => { gemQuery = v; const list = gems().filter((g) => !v || (g.person + ' ' + (g.meaning || '')).toLowerCase().includes(v.toLowerCase())); $('#gemlist').innerHTML = gemList(list); },
   time: (v, d) => { if (v) { S.settings.times[d.k] = v; changed(); save(); const a = document.querySelector(`[data-cal="${d.k}"]`); const r = REMS.find((x) => x.k === d.k); if (a && r) a.href = calUrl(r); } },
   jPick: (v) => { if (isDay(v) && v <= today() && v !== jDate) { jDate = v; jStep = 0; render(); } },

@@ -570,7 +570,7 @@ function vHeute() {
   ${motivCard()}
   <p class="muted small" style="margin:0">${fmtDate(t)} · Woche ${w} · Phase ${ph}</p>
   <h1>${greet}</h1>
-  <div style="height:8px"></div>
+  ${quoteCard()}
   ${cards.join('')}
   <article class="card"><div class="row between"><h3>Anspannung gerade?</h3>${lastCheck ? `<span class="tiny">zuletzt ${esc(lastCheck.level)} · ${dkey(new Date(lastCheck.ts)) === t ? fmtTime(lastCheck.ts) : fmtShort(dkey(new Date(lastCheck.ts)))}</span>` : ''}</div>
     <p class="tiny" style="margin-bottom:10px">1 = völlig ruhig · 10 = kurz vorm Explodieren${todayChecks.length ? ` · heute ${todayChecks.length}× notiert` : ''}</p>
@@ -1558,6 +1558,55 @@ function fillMedia() {
   document.querySelectorAll('img[data-mid]').forEach(async (im) => { const u = await mediaURL(im.dataset.mid); if (u && im.isConnected) im.src = u; });
 }
 
+// ---------- MOTIVATIONSSPRUCH ----------
+const QUOTES = [
+  ["Wer will, findet Wege. Wer nicht will, findet Gründe.","Sprichwort"],
+  ["Nicht weil es schwer ist, wagen wir es nicht, sondern weil wir es nicht wagen, ist es schwer.","Seneca"],
+  ["Wir leiden öfter in der Vorstellung als in der Wirklichkeit.","Seneca"],
+  ["Es ist nicht wenig Zeit, die wir haben, sondern viel, die wir nicht nutzen.","Seneca"],
+  ["Nicht die Dinge selbst beunruhigen die Menschen, sondern ihre Meinungen über die Dinge.","Epiktet"],
+  ["Die beste Art, sich zu rächen, ist, nicht so zu werden wie der andere.","Marc Aurel"],
+  ["Ärgerst du dich über etwas, quält dich nicht die Sache, sondern dein Urteil darüber.","nach Marc Aurel"],
+  ["Wer andere besiegt, hat Kraft. Wer sich selbst besiegt, ist stark.","Laotse"],
+  ["Auch die längste Reise beginnt mit dem ersten Schritt.","nach Laotse"],
+  ["Hass hört durch Hass niemals auf. Durch Nicht-Hass hört er auf.","Dhammapada"],
+  ["Zorn ist eine kurze Raserei.","Horaz"],
+  ["Es ist nicht genug zu wissen, man muss auch anwenden. Es ist nicht genug zu wollen, man muss auch tun.","Goethe"],
+  ["Was mich nicht umbringt, macht mich stärker.","Nietzsche"],
+  ["Steter Tropfen höhlt den Stein.","Sprichwort"],
+  ["In der Ruhe liegt die Kraft.","Sprichwort"],
+  ["Übung macht den Meister.","Sprichwort"],
+  ["Du musst nicht motiviert sein. Du musst nur anfangen.",""],
+  ["Fortschritt schlägt Perfektion.",""],
+  ["Ein schlechter Tag ist kein schlechtes Leben.",""],
+  ["Wer du bist, zeigt sich in dem, was du immer wieder tust.",""],
+  ["Stark ist nicht, wer nie wütend wird, sondern wer entscheidet, was er dann tut.",""],
+  ["Zwischen dem, was passiert, und dem, was du tust, liegt ein Atemzug. Darin liegt deine Freiheit.",""],
+  ["Die meisten Menschen meinen es nicht böse. Sie haben nur ihren eigenen Tag.",""],
+  ["Freundlichkeit kostet nichts und macht dich nicht schwächer.",""],
+  ["Ruhe ist auch Training.",""],
+  ["Das Gewicht auf der Stange ist zweitrangig. Dass du da warst, zählt.",""],
+  ["Kleine Schritte jeden Tag schlagen große Schritte ab und zu.",""],
+  ["Heute ein kleines bisschen besser als gestern. Mehr braucht es nicht.",""],
+  ["Disziplin heißt, sich zu erinnern, was man wirklich will.",""],
+  ["Erst atmen, dann antworten.",""],
+  ["Jeder Mensch, dem du heute begegnest, kämpft mit etwas, von dem du nichts weißt.",""],
+  ["Gute Momente mit Menschen gibt es jeden Tag. Man muss sie nur bemerken.",""],
+  ["Pausen gehören zum Plan. Muskeln wachsen in der Erholung.",""],
+  ["Wer nicht anfängt, wird nie fertig.","Sprichwort"],
+];
+let quotePick = null, quoteBag = [];
+// random order without repeats until every saying has come up once
+function quoteNextIdx() {
+  if (!quoteBag.length) { quoteBag = QUOTES.map((_, i) => i).filter((i) => i !== quotePick); for (let i = quoteBag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [quoteBag[i], quoteBag[j]] = [quoteBag[j], quoteBag[i]]; } }
+  return quoteBag.pop();
+}
+function quoteCard() {
+  if (quotePick == null) quotePick = quoteNextIdx();
+  const [t, who] = QUOTES[quotePick];
+  return `<button class="quote" data-a="quoteNext" aria-label="Nächster Spruch"><span class="quote-t">„${esc(t)}“</span>${who ? `<span class="quote-who">${esc(who)}</span>` : ''}</button>`;
+}
+
 // ---------- MOTIVATIONSBILDER ----------
 let motivPick = null; // picture shown on "Heute", picked anew when the app is opened again
 function motivCard() {
@@ -2139,7 +2188,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 14</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 15</p>`;
 }
 
 // ---------- views registry ----------
@@ -2231,6 +2280,7 @@ const ACT = {
   audDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } render(); }),
   imgDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } motivPick = null; render(); }),
   vwOpen: (d) => openViewer(Number(d.i) || 0),
+  quoteNext: () => { quotePick = quoteNextIdx(); render(); },
   // another uploaded picture, random but never the same one twice in a row
   motivNext: () => {
     const n = imgs().length;
@@ -2875,7 +2925,7 @@ document.addEventListener('visibilitychange', () => {
     // auto-lock after the chosen time in the background (never during a running meditation)
     const inDialog = Date.now() < dialogUntil;
     if (LOCK && !LOCKED && hiddenAt && !MED && !AUD && !inDialog && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
-    if (hiddenAt && Date.now() - hiddenAt > 5 * 60e3) motivPick = null; // a new picture when you come back later
+    if (hiddenAt && Date.now() - hiddenAt > 5 * 60e3) { motivPick = null; quotePick = null; } // a new picture and saying when you come back later
     hiddenAt = 0;
     if (MED && !MED.paused) { keepAwake(true); medTick(); }
     if (route === 'heute' || LOCKED) render();

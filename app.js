@@ -143,7 +143,7 @@ function normalize(raw) {
   const xe = raw.extra;
   s.extra = isObj(xe) && isDay(xe.date) && Array.isArray(xe.ids) ? { date: xe.date, ids: [...new Set(xe.ids.filter((id) => typeof id === 'string' && EX[id]))] } : null;
   const ar = raw.audRun;
-  s.audRun = isObj(ar) && numOr(ar.played) > 0 ? { name: str(ar.name).slice(0, 80), played: Number(ar.played), date: isDay(ar.date) ? ar.date : today() } : null;
+  s.audRun = isObj(ar) && numOr(ar.played) > 0 ? { name: str(ar.name).slice(0, 80), theme: str(ar.theme).slice(0, 20), played: Number(ar.played), date: isDay(ar.date) ? ar.date : today() } : null;
   const ld = numOr(raw.ladder, 1);
   s.ladder = ld >= 1 && ld <= 5 ? Math.round(ld) : 1;
   s.welcomed = !!raw.welcomed;
@@ -1712,7 +1712,7 @@ function audUI() {
   const p = $('#audp'); if (p) p.textContent = el.paused ? 'Weiter' : 'Pause';
 }
 // a reload or a closed app keeps what was already heard
-function audPersist() { if (!AUD || !S) return; AUD.savedAt = audPlayed(); S.audRun = { name: AUD.name, played: Math.round(AUD.savedAt), date: AUD.date }; saveSoon(); }
+function audPersist() { if (!AUD || !S) return; AUD.savedAt = audPlayed(); S.audRun = { name: AUD.name, theme: AUD.theme || '', played: Math.round(AUD.savedAt), date: AUD.date }; saveSoon(); }
 function audFinish(complete) {
   if (!AUD) return;
   const a = AUD, sec = audPlayed();
@@ -1731,7 +1731,7 @@ function audRecover() {
   const r = S && S.audRun;
   if (!r || AUD) return;
   const min = Math.round(r.played / 60);
-  if (min >= 1) { S.meditations.push({ date: r.date, min, mode: 'audio', title: r.name, ts: Date.now() }); toast(`Unterbrochene Meditation: ${min} Min. gespeichert`); }
+  if (min >= 1) { S.meditations.push({ date: r.date, min, mode: 'audio', title: r.name, theme: r.theme || '', ts: Date.now() }); toast(`Unterbrochene Meditation: ${min} Min. gespeichert`); }
   S.audRun = null; save();
 }
 function vAudRun() {
@@ -2188,7 +2188,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 15</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 16</p>`;
 }
 
 // ---------- views registry ----------

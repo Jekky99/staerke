@@ -22,6 +22,9 @@ const ago = (d) => { const n = diffDays(d, today()); return n <= 0 ? 'heute' : n
 const mmss = (s) => `${Math.floor(s / 60)}:${pad(Math.floor(s % 60))}`;
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+// remember when a field was last edited (used to merge two devices field by field)
+const touch = (o, f) => { o.updated = Date.now(); o.ft = o.ft || {}; o.ft[f] = o.updated; };
+const changed = () => { S.settings.changedAt = Date.now(); };
 
 // ---------- storage ----------
 const DEF = () => ({
@@ -35,16 +38,101 @@ const DEF = () => ({
 });
 let S;
 const SCHEMA = 2;
-// Fill in defaults and upgrade older saved shapes. Keeps every existing key and id.
+// --- type guards: everything that comes from storage or a backup file passes through these ---
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const isDay = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && !isNaN(pdate(s).getTime());
+const numOr = (v, d = null) => { if (v === null || v === undefined || v === '') return d; const n = Number(v); return Number.isFinite(n) ? n : d; };
+const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+const lvl = (v) => { const n = numOr(v); return n != null && n >= 1 && n <= 10 ? Math.round(n) : null; };
+const J_TEXT = ['person', 'meaning', 'negative', 'expect', 'contact'];
+const R_TEXT = ['surprise', 'wrong', 'next', 'who', 'portrait'];
+function cleanSets(sets) {
+  const out = {};
+  if (!isObj(sets)) return out;
+  Object.entries(sets).forEach(([id, arr]) => {
+    if (!EX[id] || !Array.isArray(arr)) return;
+    out[id] = arr.filter(isObj).map((x) => ({ kg: numOr(x.kg), reps: numOr(x.reps), done: !!x.done }));
+  });
+  return out;
+}
+function cleanActive(a) {
+  if (!isObj(a) || !Array.isArray(a.exIds)) return null;
+  const exIds = a.exIds.filter((id) => typeof id === 'string' && EX[id]);
+  if (!exIds.length) return null;
+  const sets = cleanSets(a.sets);
+  exIds.forEach((id) => { if (!sets[id]) sets[id] = []; });
+  const notes = {};
+  if (isObj(a.notes)) exIds.forEach((id) => { if (a.notes[id] != null) notes[id] = str(a.notes[id]); });
+  return Object.assign({}, a, {
+    id: str(a.id) || uid(), date: isDay(a.date) ? a.date : today(), day: a.day === 'B' ? 'B' : 'A',
+    week: Math.max(1, Math.round(numOr(a.week, 1))), phase: [1, 2, 3].includes(Number(a.phase)) ? Number(a.phase) : 1,
+    exIds, sets, notes, idx: Math.min(exIds.length - 1, Math.max(0, Math.round(numOr(a.idx, 0)))),
+    before: lvl(a.before), after: lvl(a.after), note: str(a.note), startedAt: numOr(a.startedAt, Date.now()), finishing: !!a.finishing,
+  });
+}
+function cleanJournal(j) {
+  const o = Object.assign({}, j);
+  J_TEXT.forEach((k) => { if (k in o) o[k] = str(o[k]); });
+  const alt = Array.isArray(j.alt) ? j.alt : [];
+  o.alt = [0, 1, 2].map((i) => str(alt[i]));
+  const st = numOr(j.step);
+  o.step = st != null && st >= 1 && st <= 5 ? Math.round(st) : null;
+  o.updated = numOr(j.updated, 0);
+  o.ft = isObj(j.ft) ? Object.fromEntries(Object.entries(j.ft).filter(([, v]) => Number.isFinite(v))) : {};
+  return o;
+}
+function cleanReview(r) {
+  const o = Object.assign({}, r);
+  R_TEXT.forEach((k) => { if (k in o) o[k] = str(o[k]); });
+  o.updated = numOr(r.updated, 0);
+  o.ft = isObj(r.ft) ? Object.fromEntries(Object.entries(r.ft).filter(([, v]) => Number.isFinite(v))) : {};
+  return o;
+}
+const cleanMap = (m, fn) => Object.fromEntries(Object.entries(isObj(m) ? m : {}).filter(([k, v]) => isDay(k) && isObj(v)).map(([k, v]) => [k, fn(v)]));
+// Fill in defaults, upgrade older saved shapes and drop anything malformed. Keeps every valid key and id.
 function normalize(raw) {
   const d = DEF();
-  if (!raw || typeof raw !== 'object') return d;
+  if (!isObj(raw)) return d;
   const s = Object.assign(d, raw);
-  s.settings = Object.assign(DEF().settings, raw.settings || {});
-  s.settings.times = Object.assign(DEF().settings.times, (raw.settings || {}).times || {});
-  ['workouts', 'meditations', 'checks', 'calm', 'triggers'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
-  ['journal', 'reviews'].forEach((k) => { if (!s[k] || typeof s[k] !== 'object') s[k] = {}; });
-  if (s.settings.encBackup === undefined) s.settings.encBackup = true;
+  const rs = isObj(raw.settings) ? raw.settings : {}, def = DEF().settings;
+  const times = {};
+  Object.keys(def.times).forEach((k) => { const t = isObj(rs.times) ? rs.times[k] : null; times[k] = typeof t === 'string' && /^\d\d:\d\d$/.test(t) ? t : def.times[k]; });
+  const mm = numOr(rs.medMin);
+  s.settings = Object.assign({}, def, rs, {
+    start: isDay(rs.start) ? rs.start : def.start,
+    trainDays: Array.isArray(rs.trainDays) ? [...new Set(rs.trainDays.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))].sort() : def.trainDays,
+    medMin: mm != null && mm >= 1 && mm <= 120 ? mm : def.medMin,
+    medMode: MODES[rs.medMode] ? rs.medMode : def.medMode,
+    times,
+    lastExport: isDay(rs.lastExport) ? rs.lastExport : null,
+    encBackup: rs.encBackup === undefined ? true : !!rs.encBackup,
+    changedAt: numOr(rs.changedAt, 0),
+  });
+  const arr = (k) => (Array.isArray(raw[k]) ? raw[k].filter(isObj) : []);
+  s.workouts = arr('workouts').filter((w) => isDay(w.date)).map((w) => {
+    const startedAt = numOr(w.startedAt, pdate(w.date).getTime());
+    return Object.assign({}, w, {
+      id: str(w.id), day: w.day === 'B' ? 'B' : 'A', week: Math.max(1, Math.round(numOr(w.week, 1))),
+      phase: [1, 2, 3].includes(Number(w.phase)) ? Number(w.phase) : 1, sets: cleanSets(w.sets),
+      before: lvl(w.before), after: lvl(w.after), note: str(w.note), startedAt, endedAt: numOr(w.endedAt, startedAt),
+    });
+  });
+  s.meditations = arr('meditations').filter((m) => isDay(m.date)).map((m) => Object.assign({}, m, {
+    min: Math.max(0, Math.round(numOr(m.min, 0))), mode: MODES[m.mode] ? m.mode : 'atem', ts: numOr(m.ts, pdate(m.date).getTime()),
+  }));
+  s.checks = arr('checks').filter((c) => numOr(c.ts) != null && lvl(c.level) != null).map((c) => Object.assign({}, c, { ts: Number(c.ts), level: lvl(c.level) }));
+  s.calm = arr('calm').filter((c) => numOr(c.ts) != null).map((c) => ({ ts: Number(c.ts), logged: !!c.logged }));
+  s.triggers = arr('triggers').filter((x) => numOr(x.ts) != null).map((x) => Object.assign({}, x, {
+    ts: Number(x.ts), situation: str(x.situation), assumption: str(x.assumption), action: str(x.action), alt: str(x.alt),
+    body: Array.isArray(x.body) ? x.body.map(str).filter(Boolean) : [], intensity: lvl(x.intensity),
+  }));
+  s.journal = cleanMap(raw.journal, cleanJournal);
+  s.reviews = cleanMap(raw.reviews, cleanReview);
+  s.active = cleanActive(raw.active);
+  const ld = numOr(raw.ladder, 1);
+  s.ladder = ld >= 1 && ld <= 5 ? Math.round(ld) : 1;
+  s.welcomed = !!raw.welcomed;
+  if (typeof s._bpw !== 'string' || !s._bpw) delete s._bpw;
   s.v = SCHEMA;
   return s;
 }
@@ -177,19 +265,53 @@ function mergeState(cur, inc) {
   out.checks = union(cur.checks, inc.checks, (x) => x.ts).sort(ts('ts'));
   out.calm = union(cur.calm, inc.calm, (x) => x.ts).sort(ts('ts'));
   out.triggers = union(cur.triggers, inc.triggers, (x) => x.ts).sort(ts('ts'));
-  Object.entries(inc.journal).forEach(([d, j]) => { const c = out.journal[d]; if (!c || (j.updated || 0) > (c.updated || 0)) out.journal[d] = j; });
-  Object.entries(inc.reviews).forEach(([k, r]) => {
-    const c = out.reviews[k] || {};
-    const m = Object.assign({}, r);
-    Object.entries(c).forEach(([f, v]) => { if (v && String(v).trim()) m[f] = v; });
-    out.reviews[k] = m;
-  });
+  Object.entries(inc.journal).forEach(([d, j]) => { const c = out.journal[d]; out.journal[d] = c ? mergeEntry(c, j, J_TEXT, true) : j; });
+  Object.entries(inc.reviews).forEach(([k, r]) => { const c = out.reviews[k]; out.reviews[k] = c ? mergeEntry(c, r, R_TEXT, false) : r; });
   out.ladder = Math.max(cur.ladder || 1, inc.ladder || 1);
-  if (fresh) { out.settings = Object.assign({}, inc.settings); out.welcomed = true; }
+  // settings: the side that changed them last wins; a fresh device takes them over
+  if (fresh || (inc.settings.changedAt || 0) > (cur.settings.changedAt || 0)) out.settings = Object.assign({}, inc.settings);
+  if (fresh) out.welcomed = true;
   out.settings.start = cur.settings.start < inc.settings.start ? cur.settings.start : inc.settings.start;
-  out.settings.lastExport = cur.settings.lastExport || inc.settings.lastExport;
+  const le = [cur.settings.lastExport, inc.settings.lastExport].filter(Boolean).sort();
+  out.settings.lastExport = le.length ? le[le.length - 1] : null;
+  out.settings.encBackup = cur.settings.encBackup; // device setting, never switched off by an import
   if (!out.active && inc.active) out.active = inc.active;
   return out;
+}
+// Text written on two devices: the newer edit wins if it is just an edit of the other text;
+// if both texts are different, both are kept so nothing gets lost.
+const OTHER = '\n\n– vom anderen Gerät –\n';
+function pickText(a, ta, b, tb) {
+  const A = str(a), B = str(b);
+  if (!B.trim()) return [A, ta];
+  if (!A.trim()) return [B, tb];
+  if (A === B || A.includes(B) || B.includes(A)) return ta >= tb ? [A, ta] : [B, tb];
+  return ta >= tb ? [A + OTHER + B, ta] : [B + OTHER + A, tb];
+}
+function mergeEntry(c, i, fields, withAlt) {
+  const m = Object.assign({}, i, c), ft = {};
+  const t = (e, f) => (e.ft && e.ft[f]) || e.updated || 0;
+  fields.forEach((f) => {
+    if (c[f] == null && i[f] == null) return;
+    const [v, ts] = pickText(c[f], t(c, f), i[f], t(i, f));
+    m[f] = v; ft[f] = ts;
+  });
+  if (withAlt) {
+    const tc = t(c, 'alt'), ti = t(i, 'alt');
+    m.alt = [0, 1, 2].map((k) => pickText((c.alt || [])[k], tc, (i.alt || [])[k], ti)[0]);
+    ft.alt = Math.max(tc, ti);
+    const sc = t(c, 'step'), si = t(i, 'step');
+    m.step = si > sc && i.step != null ? i.step : c.step != null ? c.step : i.step;
+    ft.step = Math.max(sc, si);
+  }
+  m.ft = ft;
+  m.updated = Math.max(c.updated || 0, i.updated || 0);
+  return m;
+}
+// the newest entry on this device (to warn when a backup is older)
+function newestEntry(st) {
+  return Math.max(0, ...st.workouts.map((x) => x.endedAt || 0), ...st.meditations.map((x) => x.ts || 0), ...st.checks.map((x) => x.ts),
+    ...st.triggers.map((x) => x.ts), ...Object.values(st.journal).map((j) => j.updated || 0), ...Object.values(st.reviews).map((r) => r.updated || 0));
 }
 
 let toastT;
@@ -291,9 +413,14 @@ function render() {
   if (route !== 'ruhe') stopBreath();
   document.body.classList.toggle('immersive', route === 'ruhe' || (route === 'meditation' && !!MED));
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (TAB_OF[route] || 'mehr')));
-  const v = VIEWS[route]();
-  $('#view').innerHTML = v;
-  if (AFTER[route]) AFTER[route]();
+  try {
+    $('#view').innerHTML = VIEWS[route]();
+    if (AFTER[route]) AFTER[route]();
+  } catch (e) {
+    console.error(e);
+    $('#view').innerHTML = `<h1>Hoppla</h1><article class="card"><p class="small">Diese Ansicht ließ sich nicht anzeigen. Deine Einträge sind davon nicht betroffen.</p>
+      <p class="tiny">${esc(e && e.message)}</p><div class="row wrap"><a class="btn" href="#heute">Zu Heute</a><a class="btn ghost" href="#einstellungen">Einstellungen</a></div></article>`;
+  }
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 
@@ -353,7 +480,7 @@ function vHeute() {
 
   const hasData = S.workouts.length + Object.keys(S.journal).length + S.meditations.length >= 3;
   const lastExp = S.settings.lastExport;
-  if (hasData && (!lastExp || diffDays(lastExp, t) >= 7)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">${lastExp ? `Letztes Backup: ${ago(lastExp)}.` : 'Noch kein Backup.'} Deine Einträge liegen nur auf diesem Handy. Ein Tipp, dann ab damit in Drive oder an dich per Mail.</p><button class="btn" data-a="backup">Backup erstellen</button></article>`);
+  if (hasData && (!lastExp || diffDays(lastExp, t) >= 7)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">${lastExp ? `Letztes Backup: ${ago(lastExp)}.` : 'Noch kein Backup.'} Deine Einträge liegen nur auf diesem Handy. Ein Tipp, dann ab damit in Google Drive.</p><button class="btn" data-a="backup">Backup erstellen</button></article>`);
 
   const g = randomGem(t);
   return `
@@ -361,7 +488,7 @@ function vHeute() {
   <h1>${greet}</h1>
   <div style="height:8px"></div>
   ${cards.join('')}
-  <article class="card"><div class="row between"><h3>Anspannung gerade?</h3>${lastCheck ? `<span class="tiny">zuletzt ${lastCheck.level} · ${dkey(new Date(lastCheck.ts)) === t ? fmtTime(lastCheck.ts) : fmtShort(dkey(new Date(lastCheck.ts)))}</span>` : ''}</div>
+  <article class="card"><div class="row between"><h3>Anspannung gerade?</h3>${lastCheck ? `<span class="tiny">zuletzt ${esc(lastCheck.level)} · ${dkey(new Date(lastCheck.ts)) === t ? fmtTime(lastCheck.ts) : fmtShort(dkey(new Date(lastCheck.ts)))}</span>` : ''}</div>
     <p class="tiny" style="margin-bottom:10px">1 = völlig ruhig · 10 = kurz vorm Explodieren${todayChecks.length ? ` · heute ${todayChecks.length}× notiert` : ''}</p>
     ${scaleChips('check', null)}</article>
   ${done.length ? `<article class="card"><h3>Heute erledigt</h3><ul class="done-list">${done.map((d) => `<li>${CHECK}${d}</li>`).join('')}</ul></article>` : ''}
@@ -393,7 +520,7 @@ function vTraining() {
     <button class="link" data-a="swapDay" data-day="${other}">Stattdessen Tag ${other}</button>
   </article>
   <article class="card soft"><h3>Satz-Ritual</h3><p class="small" style="margin:0">Gleicher Aufbau · zwei tiefe Atemzüge · dein Stichwort · erst dann starten.</p></article>
-  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><div class="li"><div class="grow"><b>Tag ${x.day}</b> · ${fmtShort(x.date)}<div class="tiny">${Math.round((x.endedAt - x.startedAt) / 60000)} Min. · Anspannung ${x.before ?? '–'} → ${x.after ?? '–'}</div></div></div></li>`).join('')}</ul></article>` : ''}`;
+  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><div class="li"><div class="grow"><b>Tag ${esc(x.day)}</b> · ${fmtShort(x.date)}<div class="tiny">${Math.round((x.endedAt - x.startedAt) / 60000)} Min. · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div></div></li>`).join('')}</ul></article>` : ''}`;
 }
 function vWorkout() {
   const A = S.active, id = A.exIds[A.idx], ex = EX[id], t = target(id, A.phase), sets = A.sets[id];
@@ -409,7 +536,7 @@ function vWorkout() {
   <h1>${ex.name}</h1>
   <ul class="cues">${ex.cues.map((c) => `<li>${c}</li>`).join('')}</ul>
   <span class="target">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)} · ${t.rir} Reserve</span>
-  <p class="hint">${A.notes[id] || ''}</p>
+  <p class="hint">${noteHTML(A.notes[id])}</p>
   ${sets.map((s, i) => `
     <div class="set ${s.done ? 'is-done' : ''}">
       <div class="set-h"><b>Satz ${i + 1}</b><button class="check" data-a="setDone" data-i="${i}" aria-label="Satz ${i + 1} erledigt">${CHECK}</button></div>
@@ -424,9 +551,10 @@ function vWorkout() {
     <button class="btn" data-a="${last ? 'woFinish' : 'woNext'}">${last ? 'Abschließen' : 'Nächste Übung'}</button>
   </div>`;
 }
+const noteHTML = (n) => esc(n).replace(/&lt;(\/?)b&gt;/g, '<$1b>');
 function stepper(k, i, v, unit) {
   return `<div class="stp"><button data-a="adj" data-k="${k}" data-i="${i}" data-d="-1" aria-label="weniger">−</button>
-    <label><input type="number" inputmode="decimal" step="any" value="${v ?? ''}" placeholder="–" data-f="setval" data-k="${k}" data-i="${i}" aria-label="${k === 'kg' ? 'Gewicht' : 'Wiederholungen'}"><small>${unit}</small></label>
+    <label><input type="number" inputmode="decimal" step="any" value="${esc(v ?? '')}" placeholder="–" data-f="setval" data-k="${k}" data-i="${i}" aria-label="${k === 'kg' ? 'Gewicht' : 'Wiederholungen'}"><small>${unit}</small></label>
     <button data-a="adj" data-k="${k}" data-i="${i}" data-d="1" aria-label="mehr">+</button></div>`;
 }
 function vFinish() {
@@ -694,7 +822,7 @@ function vVerlauf() {
   <article class="card"><table class="wk"><thead><tr><th>Woche</th><th>Training</th><th>Meditation</th><th>Tagebuch</th></tr></thead><tbody>
     ${weeks.map((wk) => { const s = weekStats(wk); return `<tr><td>${weekNo(wk)} · ${fmtShort(wk).slice(3)}</td><td>${s.wos}</td><td>${s.medMin} Min.</td><td>${s.jd}/7</td></tr>`; }).join('')}
   </tbody></table></article>
-  ${S.triggers.length ? `<h2>Festgehaltene Momente</h2>${S.triggers.slice().reverse().slice(0, 15).map((x) => `<details><summary>${fmtShort(dkey(new Date(x.ts)))} · Heftigkeit ${x.intensity ?? '–'}</summary>${x.situation ? `<p><b>Situation:</b> ${esc(x.situation)}</p>` : ''}${x.body.length ? `<p><b>Körper:</b> ${esc(x.body.join(', '))}</p>` : ''}${x.assumption ? `<p><b>Unterstellt:</b> ${esc(x.assumption)}</p>` : ''}${x.action ? `<p><b>Getan:</b> ${esc(x.action)}</p>` : ''}${x.alt ? `<p><b>Andere Erklärung:</b> ${esc(x.alt)}</p>` : ''}</details>`).join('')}` : ''}`;
+  ${S.triggers.length ? `<h2>Festgehaltene Momente</h2>${S.triggers.slice().reverse().slice(0, 15).map((x) => `<details><summary>${fmtShort(dkey(new Date(x.ts)))} · Heftigkeit ${esc(x.intensity ?? '–')}</summary>${x.situation ? `<p><b>Situation:</b> ${esc(x.situation)}</p>` : ''}${(x.body || []).length ? `<p><b>Körper:</b> ${esc(x.body.join(', '))}</p>` : ''}${x.assumption ? `<p><b>Unterstellt:</b> ${esc(x.assumption)}</p>` : ''}${x.action ? `<p><b>Getan:</b> ${esc(x.action)}</p>` : ''}${x.alt ? `<p><b>Andere Erklärung:</b> ${esc(x.alt)}</p>` : ''}</details>`).join('')}` : ''}`;
 }
 function tensionSeries() {
   const out = [];
@@ -792,7 +920,7 @@ function vEinstellungen() {
     <p class="small">Web-Apps können sich auf Android nicht zuverlässig selbst zu festen Zeiten melden. Deshalb kommen die Erinnerungen aus deinem <b>Google Kalender</b>: Tippst du auf die Benachrichtigung und dann auf den Link im Termin, öffnet sich direkt der richtige Bildschirm.</p>
     <p class="tiny">Erst Uhrzeit einstellen, dann eintragen. Im Kalender bei „Benachrichtigung“ <b>0 Minuten vorher</b> wählen.</p>
     ${REMS.map((r) => `<div class="rem"><label for="tm-${r.k}"><b>${r.t}</b><div class="tiny">${r.d === 'daily' ? 'täglich' : r.d === 'sun' ? 'sonntags' : st.trainDays.map((x) => WD[x]).join(', ')}</div></label>
-      <input type="time" id="tm-${r.k}" value="${st.times[r.k]}" data-f="time" data-k="${r.k}">
+      <input type="time" id="tm-${r.k}" value="${esc(st.times[r.k])}" data-f="time" data-k="${r.k}">
       <a class="btn ghost" href="${esc(calUrl(r))}" target="_blank" rel="noopener" data-cal="${r.k}">In Google Kalender eintragen</a></div>`).join('')}
   </article>
   <h2>Training</h2>
@@ -800,7 +928,7 @@ function vEinstellungen() {
     <label class="f" style="margin-top:0">Trainingstage</label>
     <div class="chips days">${[1, 2, 3, 4, 5, 6, 0].map((x) => `<button class="chip ${st.trainDays.includes(x) ? 'on' : ''}" data-a="tday" data-v="${x}">${WD[x]}</button>`).join('')}</div>
     <label class="f" for="stdate">Beginn von Woche 1 <small>Bestimmt Woche und Phase. Aktuell: Woche ${weekNo()}.</small></label>
-    <input type="date" id="stdate" value="${st.start}" data-f="start">
+    <input type="date" id="stdate" value="${esc(st.start)}" data-f="start">
   </article>
   <h2>App-Sperre</h2>
   <article class="card">
@@ -809,6 +937,7 @@ function vEinstellungen() {
         <div><span>Status</span><b>an · PIN${LOCK.bio ? ' + Fingerabdruck' : ''}</b></div>
         <div><span>Einträge auf dem Gerät</span><b>verschlüsselt ✓</b></div>
       </div>
+      ${LOCK.pinLen < 6 ? '<p class="tiny mt">Eine 4-stellige PIN schützt gut vor neugierigen Blicken. Gegen jemanden, der den Speicher des Handys ausliest, sind 6 oder mehr Ziffern deutlich sicherer.</p>' : ''}
       <label class="f">Sperren, wenn die App so lange im Hintergrund war</label>
       <div class="chips">${[[0, 'sofort'], [1, '1 Min.'], [5, '5 Min.'], [15, '15 Min.']].map(([v, l]) => `<button class="chip ${LOCK.timeout === v ? 'on' : ''}" data-a="lockTimeout" data-v="${v}">${l}</button>`).join('')}</div>
       <p class="tiny mt">Während eines Trainings frühestens nach 30 Min., damit du nicht vor jedem Satz entsperren musst. Während einer Meditation nie.</p>
@@ -828,7 +957,7 @@ function vEinstellungen() {
     </div>
     <button class="btn block mt" data-a="backup">Backup erstellen</button>
     <label class="btn ghost block mt" for="imp">Backup laden</label><input type="file" id="imp" accept=".txt,.json,text/plain,application/json" hidden data-f="import">
-    ${hasUndo ? '<button class="btn ghost block mt" data-a="undoImport">Letzten Import rückgängig machen</button>' : ''}
+    ${undoOpen() ? `<button class="btn ghost block mt" data-a="undoImport">Letzten Import rückgängig machen</button><p class="tiny center">möglich bis ${undoUntilTxt()}</p>` : ''}
   </article>
   <article class="card">
     <h3>Verschlüsselung</h3>
@@ -839,21 +968,21 @@ function vEinstellungen() {
   <details>
     <summary>Umziehen: neues Handy oder neue Adresse</summary>
     <ol class="small" style="padding-left:20px;margin:0">
-      <li>Auf dem <b>alten</b> Handy (oder unter der alten Adresse): „Backup erstellen“ → in Google Drive speichern oder an dich mailen.</li>
+      <li>Auf dem <b>alten</b> Handy (oder unter der alten Adresse): „Backup erstellen“ → in Google Drive speichern.</li>
       <li>Auf dem <b>neuen</b> Handy die App-Adresse in Chrome öffnen → ⋮ → „App installieren“.</li>
-      <li>Dort: Mehr → Einstellungen → „Backup laden“ → Datei aus Drive oder Mail wählen → Passwort eingeben.</li>
+      <li>Dort: Mehr → Einstellungen → „Backup laden“ → Datei aus Google Drive wählen → Passwort eingeben.</li>
       <li>„Zusammenführen“ wählen. Nichts geht verloren, auch wenn auf dem neuen Handy schon Einträge sind.</li>
       <li>Die Kalender-Erinnerungen hängen an deinem Google-Konto und kommen von selbst mit. Nur bei einer <b>neuen Adresse</b> die Termine einmal neu eintragen.</li>
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 3</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 4</p>`;
 }
 
 // ---------- views registry ----------
 const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment };
 const AFTER = {
-  ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { S.calm.push({ ts: Date.now(), logged: false }); save(); AFTER.ruhe.logged = true; } startBreath(); } },
+  ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { const l = S.calm[S.calm.length - 1]; if (!l || Date.now() - l.ts > 120e3) { S.calm.push({ ts: Date.now(), logged: false }); save(); } AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); },
   einstellungen: () => {
@@ -867,11 +996,14 @@ const AFTER = {
 window.addEventListener('hashchange', () => { if (route !== 'ruhe') { ruheStage = 'breath'; AFTER.ruhe.logged = false; } if (route !== 'training') lastSummary = null; if (route !== 'meditation') medDoneInfo = null; });
 
 // ---------- actions ----------
-let armed = null;
+let armed = null, armedAt = 0;
 function arm(el, label, fn) {
-  if (armed === el) { armed = null; fn(); return; }
-  armed = el; const old = el.textContent; el.textContent = label;
-  setTimeout(() => { if (armed === el) { armed = null; el.textContent = old; } }, 3000);
+  if (armed === el) {
+    if (Date.now() - armedAt < 600) return; // a double tap is not a confirmation
+    armed = null; fn(); return;
+  }
+  armed = el; armedAt = Date.now(); const old = el.textContent; el.textContent = label; buzz(20);
+  setTimeout(() => { if (armed === el) { armed = null; el.textContent = old; } }, 5000);
 }
 const ACT = {
   welcomed: () => { S.welcomed = true; save(); render(); },
@@ -912,8 +1044,8 @@ const ACT = {
   },
   restAdd: () => { if (REST) { REST.end += 30000; REST.rang = false; tickRest(); } },
   restSkip: () => { REST = null; tickRest(); },
-  medMin: (d) => { S.settings.medMin = Number(d.v); save(); render(); },
-  medMode: (d) => { S.settings.medMode = d.v; save(); render(); },
+  medMin: (d) => { S.settings.medMin = Number(d.v); changed(); save(); render(); },
+  medMode: (d) => { if (!MODES[d.v]) return; S.settings.medMode = d.v; changed(); save(); render(); },
   medStart: () => {
     const total = S.settings.medMin * 60;
     MED = { total, end: Date.now() + total * 1000, mode: S.settings.medMode, paused: false, seg: 0 };
@@ -932,6 +1064,7 @@ const ACT = {
   trBody: (d) => { const i = TR.body.indexOf(d.v); if (i >= 0) TR.body.splice(i, 1); else TR.body.push(d.v); render(); },
   trInt: (d) => { TR.intensity = Number(d.v); render(); },
   trSave: () => {
+    if (!TR) return;
     S.triggers.push(Object.assign({ ts: Date.now() }, TR));
     const c = openCalm(); if (c) c.logged = true;
     TR = null; save(); toast('Festgehalten'); go('heute');
@@ -941,20 +1074,20 @@ const ACT = {
   jPrev: () => { jStep = Math.max(0, jStep - 1); render(); window.scrollTo(0, 0); },
   jNext: () => { jStep++; save(); render(); window.scrollTo(0, 0); },
   jEdit: () => { jStep = 0; render(); },
-  jStepSel: (d) => { const j = jEntry(); j.step = j.step === Number(d.v) ? null : Number(d.v); saveSoon(); render(); },
+  jStepSel: (d) => { const j = jEntry(); j.step = j.step === Number(d.v) ? null : Number(d.v); touch(j, 'step'); saveSoon(); render(); },
   ladder: (d) => { S.ladder = Number(d.v); save(); render(); },
   lift: (d) => { liftSel = d.v; render(); },
-  tday: (d) => { const v = Number(d.v), a = S.settings.trainDays; const i = a.indexOf(v); if (i >= 0) a.splice(i, 1); else a.push(v); a.sort(); save(); render(); },
+  tday: (d) => { const v = Number(d.v), a = S.settings.trainDays; const i = a.indexOf(v); if (i >= 0) a.splice(i, 1); else a.push(v); a.sort(); changed(); save(); render(); },
   // --- backup ---
   backup: () => {
     if (!S.settings.encBackup) return buildBackup('');
     const pw = savedPw();
     if (pw) return buildBackup(pw);
     sheet(`<h3>Backup-Passwort festlegen</h3>
-      <p class="small muted">Damit wird jedes Backup verschlüsselt. <b>Schreib es dir auf:</b> Ohne Passwort lässt sich ein Backup nicht mehr öffnen, auch nicht von mir.</p>
+      <p class="small muted">Damit wird jedes Backup verschlüsselt. <b>Schreib es dir auf:</b> Ohne Passwort kann niemand das Backup öffnen, auch du nicht. Achte auf Groß- und Kleinschreibung.</p>
       <label class="f" for="pw1">Passwort <small>mindestens 8 Zeichen</small></label><input type="password" id="pw1" autocomplete="new-password">
       <label class="f" for="pw2">Wiederholen</label><input type="password" id="pw2" autocomplete="new-password">
-      <label class="toggle mt"><input type="checkbox" id="pwkeep" checked><span>Auf diesem Gerät merken <small>Dann gehen künftige Backups mit einem Tipp.</small></span></label>
+      <label class="toggle mt"><input type="checkbox" id="pwkeep" checked><span>Auf diesem Gerät merken <small>Dann gehen künftige Backups mit einem Tipp. ${LOCK ? 'Es liegt verschlüsselt bei deinen Einträgen.' : 'Ohne App-Sperre liegt es lesbar auf dem Gerät.'}</small></span></label>
       <p class="tiny" id="pwerr" style="color:#c2453a"></p>
       <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Abbrechen</button><button class="btn" data-a="pwSet">Weiter</button></div>`);
   },
@@ -971,10 +1104,13 @@ const ACT = {
   pwForget: (d, el) => arm(el, 'Tippe nochmal: Passwort vergessen?', () => { delete S._bpw; save(); try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } toast('Beim nächsten Backup legst du ein neues fest'); render(); }),
   shareBackup: async () => {
     if (!BK) return;
+    dialogUntil = Date.now() + 10 * 60e3;
     try {
       await navigator.share({ files: [BK.file], title: 'Stärke & Verbindung · Backup' });
+      dialogUntil = 0;
       backupDone();
     } catch (e) {
+      dialogUntil = 0;
       if (e && e.name === 'AbortError') return;
       toast('Teilen nicht möglich, ich speichere die Datei');
       ACT.downloadBackup();
@@ -992,16 +1128,33 @@ const ACT = {
     err.textContent = 'Entschlüssle …';
     try { const st = await openBackup(IMP.file, pw); showImport(st); } catch (e) { err.textContent = 'Passwort falsch, oder die Datei ist beschädigt.'; }
   },
-  impMerge: () => applyImport(mergeState(S, normalize(IMP.state)), 'Zusammengeführt'),
-  impReplace: (d, el) => arm(el, 'Tippe nochmal: wirklich ersetzen?', () => applyImport(normalize(IMP.state), 'Ersetzt')),
+  impMerge: () => { if (IMP && IMP.state) applyImport(mergeState(S, normalize(IMP.state)), 'Zusammengeführt'); },
+  impReplace: (d, el) => arm(el, 'Tippe nochmal: wirklich ersetzen?', () => {
+    if (!IMP || !IMP.state) return;
+    const n = normalize(IMP.state);
+    n.settings.encBackup = S.settings.encBackup; // device settings stay
+    if (S._bpw) n._bpw = S._bpw;
+    applyImport(n, 'Ersetzt');
+  }),
   undoImport: async () => {
+    if (!undoOpen()) { toast('Nichts zum Rückgängigmachen'); render(); return; }
     try {
-      const prev = await decStore(await idbGet('undo'));
-      if (!prev) { toast('Nichts zum Rückgängigmachen'); return; }
-      S = normalize(prev); save(); await idbDel('undo'); hasUndo = false; toast('Import rückgängig gemacht'); render();
+      const prev = normalize(await decStore(await idbGet('undo')));
+      const lost = lostSince(prev, S);
+      sheet(`<h3>Import rückgängig machen?</h3>
+        <p class="small">Die App springt zurück auf den Stand vor dem Import vom ${esc(fmtStamp(undoAt))}.</p>
+        ${lost.length ? `<p class="small" style="color:#c2453a"><b>Dabei geht verloren:</b> ${lost.join(', ')}. Das kam mit dem Import oder ist seitdem neu dazugekommen.</p>` : '<p class="small">Seit dem Import ist nichts Neues dazugekommen.</p>'}
+        <div class="sheet-acts col"><button class="btn danger" data-a="undoGo">Rückgängig machen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`);
     } catch (e) { toast('Rückgängig fehlgeschlagen'); }
   },
-  sheetClose: () => closeSheet(),
+  undoGo: async () => {
+    try {
+      const prev = await decStore(await idbGet('undo'));
+      if (!prev) { closeSheet(); toast('Nichts zum Rückgängigmachen'); return; }
+      S = normalize(prev); save(); await dropUndo(); closeSheet(); toast('Import rückgängig gemacht'); render();
+    } catch (e) { toast('Rückgängig fehlgeschlagen'); }
+  },
+  sheetClose: () => { afterBackup = null; closeSheet(); },
   reload: () => location.reload(),
   wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', wipeAll),
   // --- app lock ---
@@ -1009,19 +1162,23 @@ const ACT = {
     const fresh = S.settings.lastExport && diffDays(S.settings.lastExport, today()) <= 7;
     sheet(`<h3>App-Sperre einrichten</h3>
       <p class="small">Beim Öffnen fragt die App nach deiner PIN${BIO_AVAIL ? ' oder deinem Fingerabdruck' : ''}. Zusätzlich werden alle Einträge <b>auf dem Gerät verschlüsselt</b>.</p>
-      <p class="small"><b>Wichtig:</b> Vergisst du die PIN, lassen sich die Einträge auf diesem Gerät nicht mehr öffnen, auch nicht von mir. Dann hilft nur ein Backup.</p>
+      <p class="small"><b>Wichtig:</b> Vergisst du die PIN, kann niemand die Einträge auf diesem Gerät mehr öffnen. Dann hilft nur ein Backup.</p>
       ${fresh ? `<p class="tiny">Letztes Backup: ${ago(S.settings.lastExport)} ✓</p>` : '<p class="tiny" style="color:#c2453a">Dein letztes Backup ist älter als eine Woche oder fehlt. Am besten vorher eins erstellen.</p>'}
       <div class="sheet-acts col">
-        ${fresh ? '' : '<button class="btn" data-a="backup">Erst Backup erstellen</button>'}
+        ${fresh ? '' : '<button class="btn" data-a="backupThenLock">Erst Backup erstellen</button>'}
         <button class="btn ${fresh ? '' : 'ghost'}" data-a="lockPin">${fresh ? 'PIN festlegen' : 'Trotzdem weiter'}</button>
         <button class="link" data-a="sheetClose">Abbrechen</button>
       </div>`);
   },
+  backupThenLock: () => { afterBackup = () => ACT.lockSetup(); ACT.backup(); },
   lockPin: () => padSheet('PIN festlegen', 'set1', async (pin) => { await enableLock(pin); afterEnable(); }),
   lockBioAdd: () => bioAdd(),
   lockBioRemove: (d, el) => arm(el, 'Tippe nochmal: entfernen?', async () => { LOCK.bio = null; try { await idbDel('devkey'); } catch (e) { /* ignore */ } await persistLock(); toast('Fingerabdruck entfernt'); render(); }),
   lockChange: () => padSheet('Aktuelle PIN', 'verify', () => padSheet('Neue PIN', 'set1', async (pin) => { await setPinWrap(pin); await persistLock(); closeSheet(); toast('PIN geändert'); render(); })),
-  lockOff: () => padSheet('PIN zum Ausschalten', 'verify', async () => { await disableLock(); closeSheet(); toast('App-Sperre ausgeschaltet'); render(); }),
+  lockOff: () => sheet(`<h3>App-Sperre ausschalten?</h3>
+    <p class="small">Danach öffnet sich die App ohne PIN, und deine Einträge liegen <b>unverschlüsselt</b> auf diesem Gerät. Ein gemerktes Backup-Passwort liegt dann lesbar auf dem Gerät.</p>
+    <div class="sheet-acts col"><button class="btn danger" data-a="lockOffGo">Ausschalten</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`),
+  lockOffGo: () => padSheet('PIN zum Ausschalten', 'verify', async () => { await disableLock(); closeSheet(); toast('App-Sperre aus, Einträge unverschlüsselt'); render(); }),
   lockTimeout: (d) => { LOCK.timeout = Number(d.v); persistLock(); render(); },
   lockNow: () => lockNow(),
   pk: (d) => padPress(d.v),
@@ -1035,7 +1192,31 @@ const ACT = {
 ACT.export = ACT.backup; // old button name
 
 // ---------- backup / import helpers ----------
-let BK = null, IMP = null, hasUndo = false;
+let BK = null, IMP = null, hasUndo = false, undoAt = 0, IDB_OK = true;
+const UNDO_MS = 24 * 3600e3; // a forgotten undo button must not throw away weeks of entries
+const undoOpen = () => hasUndo && undoAt && Date.now() - undoAt < UNDO_MS;
+const fmtStamp = (ts) => `${fmtShort(dkey(new Date(ts)))} um ${fmtTime(ts)}`;
+const undoUntilTxt = () => fmtStamp(undoAt + UNDO_MS);
+async function dropUndo() { hasUndo = false; undoAt = 0; try { await idbDel('undo'); await idbDel('undoAt'); } catch (e) { /* ignore */ } }
+// what the current state has that the older one does not (counted for the undo warning)
+function lostSince(prev, cur) {
+  const ids = (a, k) => new Set(a.map(k));
+  const n = (a, b, k) => { const s = ids(b, k); return a.filter((x) => !s.has(k(x))).length; };
+  const out = [];
+  const wo = n(cur.workouts, prev.workouts, (x) => x.id || x.startedAt);
+  const md = n(cur.meditations, prev.meditations, (x) => x.ts);
+  const ch = n(cur.checks, prev.checks, (x) => x.ts);
+  const tr = n(cur.triggers, prev.triggers, (x) => x.ts);
+  const jr = Object.entries(cur.journal).filter(([d, j]) => !prev.journal[d] || (j.updated || 0) > (prev.journal[d].updated || 0)).length;
+  const rv = Object.entries(cur.reviews).filter(([k, r]) => !prev.reviews[k] || (r.updated || 0) > (prev.reviews[k].updated || 0)).length;
+  if (wo) out.push(`${wo} ${wo === 1 ? 'Training' : 'Trainings'}`);
+  if (jr) out.push(`${jr} Tagebuch-${jr === 1 ? 'Tag' : 'Tage'}`);
+  if (md) out.push(`${md} ${md === 1 ? 'Meditation' : 'Meditationen'}`);
+  if (ch) out.push(`${ch} Anspannungs-${ch === 1 ? 'Wert' : 'Werte'}`);
+  if (tr) out.push(`${tr} ${tr === 1 ? 'festgehaltener Moment' : 'festgehaltene Momente'}`);
+  if (rv) out.push(`${rv} ${rv === 1 ? 'Rückblick' : 'Rückblicke'}`);
+  return out;
+}
 async function buildBackup(pw) {
   sheet(`<h3>Backup wird erstellt …</h3><p class="small muted">${pw ? 'Verschlüsseln dauert einen Moment.' : ''}</p>`);
   try {
@@ -1045,9 +1226,9 @@ async function buildBackup(pw) {
     const canShare = !!(navigator.canShare && navigator.canShare({ files: [BK.file] }));
     sheet(`<h3>Backup bereit</h3>
       <p class="small">${countTxt(countOf(S))} · ${Math.max(1, Math.round(txt.length / 1024))} KB · ${pw ? 'verschlüsselt' : '<b>unverschlüsselt</b>'}</p>
-      <p class="tiny">Am sichersten: in Google Drive speichern oder an dich selbst mailen. So überlebt es auch einen Handy-Verlust.</p>
+      <p class="tiny">Am sichersten: in Google Drive speichern. So überlebt es auch einen Handy-Verlust.</p>
       <div class="sheet-acts col">
-        ${canShare ? '<button class="btn" data-a="shareBackup">Teilen: Drive, Mail …</button>' : ''}
+        ${canShare ? '<button class="btn" data-a="shareBackup">Teilen, z. B. in Google Drive</button>' : ''}
         <button class="btn ${canShare ? 'ghost' : ''}" data-a="downloadBackup">Als Datei speichern</button>
         <button class="link" data-a="sheetClose">Schließen</button>
       </div>`);
@@ -1055,9 +1236,12 @@ async function buildBackup(pw) {
     sheet(`<h3>Backup fehlgeschlagen</h3><p class="small">${esc(e && e.message)}</p><div class="sheet-acts"><button class="btn" data-a="sheetClose">OK</button></div>`);
   }
 }
+let afterBackup = null;
 function backupDone(msg) {
+  if (!S) return; // locked meanwhile
   S.settings.lastExport = today(); save();
   closeSheet(); toast(msg || 'Backup erstellt'); render();
+  if (afterBackup) { const f = afterBackup; afterBackup = null; setTimeout(f, 400); }
 }
 function readImport(file) {
   file.text().then((txt) => {
@@ -1076,20 +1260,35 @@ function readImport(file) {
   }).catch(() => toast('Diese Datei ist kein Backup der App'));
 }
 function showImport(st) {
-  if (!st || typeof st !== 'object' || !st.settings) { closeSheet(); toast('Diese Datei ist kein Backup der App'); return; }
+  if (!isObj(st) || !isObj(st.settings)) { closeSheet(); toast('Diese Datei ist kein Backup der App'); return; }
+  st = normalize(st); // checks every entry; malformed ones are dropped
   IMP.state = st;
-  const created = IMP.file.created ? new Date(IMP.file.created).toLocaleDateString('de-DE') : 'unbekannt';
+  const made = IMP.file.created ? new Date(IMP.file.created) : null;
+  const created = made && !isNaN(made) ? made.toLocaleDateString('de-DE') : 'unbekannt';
+  const age = made && !isNaN(made) ? diffDays(dkey(made), today()) : null;
+  const newer = made && !isNaN(made) && newestEntry(S) > made.getTime();
+  const warn = newer
+    ? `<p class="small" style="color:#c2453a"><b>Achtung:</b> Dieses Backup ist ${age > 0 ? `${age} ${age === 1 ? 'Tag' : 'Tage'} alt` : 'älter als deine letzten Einträge'}. Auf diesem Gerät gibt es neuere Einträge. Nimm <b>Zusammenführen</b>, nicht Ersetzen.</p>`
+    : age >= 3 ? `<p class="tiny">Das Backup ist ${age} Tage alt.</p>` : '';
   sheet(`<h3>Backup gefunden</h3>
     <div class="kv"><div><span>Im Backup (${esc(created)})</span><b>${countTxt(countOf(st))}</b></div><div><span>Auf diesem Gerät</span><b>${countTxt(countOf(S))}</b></div></div>
-    <p class="tiny mt"><b>Zusammenführen</b> behält alles von beiden Seiten. <b>Ersetzen</b> verwirft, was jetzt auf dem Gerät ist. Beides lässt sich danach in den Einstellungen rückgängig machen.</p>
+    ${warn}
+    <p class="tiny mt"><b>Zusammenführen</b> behält alles von beiden Seiten. Wurde derselbe Text auf beiden Geräten verschieden geschrieben, bleiben beide Fassungen stehen. <b>Ersetzen</b> verwirft, was jetzt auf dem Gerät ist. ${IDB_OK ? 'Beides lässt sich danach 24 Stunden lang in den Einstellungen rückgängig machen.' : 'Rückgängig machen ist in diesem Browser nicht möglich.'}</p>
     <div class="sheet-acts col"><button class="btn" data-a="impMerge">Zusammenführen</button><button class="btn ghost" data-a="impReplace">Komplett ersetzen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`);
 }
 async function applyImport(next, msg) {
-  try { await idbSet('undo', await encStore(JSON.stringify(S), Date.now())); hasUndo = true; } catch (e) { /* undo not available */ }
+  try { await idbSet('undo', await encStore(JSON.stringify(S), Date.now())); undoAt = Date.now(); await idbSet('undoAt', undoAt); hasUndo = true; } catch (e) { hasUndo = false; }
   // the imported file itself is a backup: count its date as the last backup
   const made = IMP && IMP.file && IMP.file.created ? dkey(new Date(IMP.file.created)) : null;
   if (made && (!next.settings.lastExport || made > next.settings.lastExport)) next.settings.lastExport = made;
+  const wasEnc = !!(IMP && IMP.file && IMP.file.enc);
   S = next; save(); IMP = null; closeSheet(); toast(`${msg}: ${countTxt(countOf(S))}`); render();
+  // the backup was protected, the entries on this device now are not: offer the lock
+  if (wasEnc && !LOCK) {
+    sheet(`<h3>${esc(msg)} ✓</h3><p class="small">${countTxt(countOf(S))}.</p>
+      <p class="small">Dein Backup war verschlüsselt, auf diesem Gerät liegen die Einträge aber gerade <b>unverschlüsselt</b>. Mit der App-Sperre werden sie auch hier verschlüsselt.</p>
+      <div class="sheet-acts col"><button class="btn" data-a="lockSetup">App-Sperre einrichten</button><button class="link" data-a="sheetClose">Später</button></div>`);
+  }
 }
 function sheet(html) {
   const el = $('#sheet');
@@ -1102,9 +1301,9 @@ function closeSheet() { const el = $('#sheet'); el.hidden = true; el.innerHTML =
 async function wipeAll() {
   try {
     localStorage.removeItem(KEY); localStorage.removeItem(LOCK_KEY); localStorage.removeItem(FAIL_KEY); localStorage.removeItem(PW_KEY);
-    await idbDel('state'); await idbDel('undo'); await idbDel('lock'); await idbDel('devkey');
+    await idbDel('state'); await idbDel('undo'); await idbDel('undoAt'); await idbDel('lock'); await idbDel('devkey');
   } catch (e) { /* ignore */ }
-  LOCK = null; DK = null; LOCKED = false; PAD = null; hasUndo = false;
+  LOCK = null; DK = null; LOCKED = false; PAD = null; hasUndo = false; undoAt = 0;
   S = normalize(null); save(); closeSheet(); toast('Gelöscht'); go('heute');
 }
 
@@ -1115,6 +1314,7 @@ const PRF_SALT = te('staerke-prf-v1');
 let BIO_AVAIL = false;
 let PAD = null;      // { mode: 'unlock'|'verify'|'set1'|'set2', buf, first, onOk, busy, msg, inSheet }
 let hiddenAt = 0;
+let dialogUntil = 0; // share sheet / file picker open: no auto-lock until then
 let bioTried = false;
 
 async function wrapDK(kek) {
@@ -1142,7 +1342,7 @@ async function enableLock(pin) {
   // move the remembered backup password into the encrypted state
   const pw = (() => { try { return localStorage.getItem(PW_KEY); } catch (e) { return null; } })();
   if (pw) { S._bpw = pw; try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } }
-  try { await idbDel('undo'); } catch (e) { /* ignore */ } hasUndo = false; // old plaintext snapshot
+  if (hasUndo) { try { await idbSet('undo', await encStore(await idbGet('undo'), Date.now())); } catch (e) { await dropUndo(); } } // encrypt the snapshot too
   await persistLock();
   await save();
 }
@@ -1154,9 +1354,13 @@ function afterEnable() {
   render();
 }
 async function disableLock() {
+  let undo = null;
+  if (hasUndo) { try { undo = await decStore(await idbGet('undo')); } catch (e) { undo = null; } }
   LOCK = null;
-  try { await idbDel('lock'); await idbDel('devkey'); await idbDel('undo'); localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ }
-  hasUndo = false;
+  try { await idbDel('lock'); await idbDel('devkey'); localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ }
+  if (undo) { try { await idbSet('undo', JSON.stringify(undo)); } catch (e) { await dropUndo(); } } else if (hasUndo) await dropUndo();
+  // the remembered backup password goes back to where it lives without the lock
+  if (S._bpw) { try { localStorage.setItem(PW_KEY, S._bpw); } catch (e) { /* ignore */ } delete S._bpw; }
   await save(); // writes the state unencrypted again
   DK = null;
 }
@@ -1184,6 +1388,16 @@ function registerFail() {
   try { localStorage.setItem(FAIL_KEY, JSON.stringify(f)); } catch (e) { /* ignore */ }
 }
 function waitLeft() { return Math.max(0, Math.ceil((fails().until - Date.now()) / 1000)); }
+let brakeIv = null;
+function brakeTick() {
+  clearInterval(brakeIv);
+  brakeIv = setInterval(() => {
+    if (!PAD || PAD.busy) { clearInterval(brakeIv); return; }
+    const w = waitLeft();
+    setPadMsg(w ? `Zu viele Versuche. Warte ${w} s.` : 'PIN eingeben');
+    if (!w) clearInterval(brakeIv);
+  }, 1000);
+}
 
 // --- PIN pad ---
 function padHTML() {
@@ -1198,7 +1412,7 @@ function padHTML() {
 function drawPad() { const el = $('#padwrap'); if (el && PAD) el.innerHTML = padHTML(); }
 function setPadMsg(m) { if (PAD) PAD.msg = m; const el = $('#pinmsg'); if (el) el.textContent = m; }
 function padSheet(title, mode, onOk) {
-  PAD = { mode, buf: '', first: '', onOk, busy: false, inSheet: true, msg: mode === 'set1' ? '4 bis 8 Ziffern' : '' };
+  PAD = { mode, buf: '', first: '', onOk, busy: false, inSheet: true, msg: mode === 'set1' ? '4 bis 8 Ziffern, 6 sind sicherer' : '' };
   sheet(`<h3 class="center">${title}</h3><div id="padwrap" class="padwrap"></div><button class="link" data-a="sheetClose" style="width:100%;justify-content:center">Abbrechen</button>`);
   drawPad();
 }
@@ -1207,7 +1421,7 @@ function padPress(v) {
   if ((p.mode === 'unlock' || p.mode === 'verify') && waitLeft()) { setPadMsg(`Zu viele Versuche. Warte ${waitLeft()} s.`); return; }
   if (p.buf.length >= 8) return;
   p.buf += v; buzz(8);
-  if (p.mode === 'set1' || p.mode === 'set2') p.msg = p.mode === 'set1' ? '4 bis 8 Ziffern' : 'Zur Bestätigung noch einmal';
+  if (p.mode === 'set1' || p.mode === 'set2') p.msg = p.mode === 'set1' ? '4 bis 8 Ziffern, 6 sind sicherer' : 'Zur Bestätigung noch einmal';
   drawPad();
   if ((p.mode === 'unlock' || p.mode === 'verify') && p.buf.length === LOCK.pinLen) padSubmit();
 }
@@ -1236,6 +1450,7 @@ async function padSubmit() {
     p.busy = false; p.buf = '';
     p.msg = waitLeft() ? `Falsche PIN. Warte ${waitLeft()} s.` : `Falsche PIN${fails().n >= 3 ? ` (${fails().n}. Versuch)` : ''}`;
     drawPad();
+    if (waitLeft()) brakeTick();
   }
 }
 
@@ -1298,7 +1513,7 @@ async function bioUnlock() {
   }
 }
 function vLock() {
-  if (!PAD || PAD.inSheet) PAD = { mode: 'unlock', buf: '', busy: false, msg: waitLeft() ? `Zu viele Versuche. Warte ${waitLeft()} s.` : '' };
+  if (!PAD || PAD.inSheet) { PAD = { mode: 'unlock', buf: '', busy: false, msg: waitLeft() ? `Zu viele Versuche. Warte ${waitLeft()} s.` : '' }; if (waitLeft()) brakeTick(); }
   return `<div class="night lock"><div class="night-in">
     <div class="lock-top"><img src="icon.svg" alt="" class="lock-icon"><h1>Gesperrt</h1><p class="muted small">PIN eingeben${LOCK.bio ? ' oder Fingerabdruck' : ''}</p></div>
     <div id="padwrap" class="padwrap">${padHTML()}</div>
@@ -1306,11 +1521,19 @@ function vLock() {
   </div></div>`;
 }
 const lockTimeoutMs = () => { const m = LOCK ? LOCK.timeout : 5; return (S && S.active ? Math.max(m, 30) : m) * 60e3; };
+const RAPID = new Set(['pk', 'pdel', 'adj', 'restAdd']); // buttons people tap quickly on purpose
+let lastTap = { k: '', t: 0 };
 document.addEventListener('click', (e) => {
+  if (e.target.closest('label[for=imp]')) dialogUntil = Date.now() + 10 * 60e3; // file picker opens
   const el = e.target.closest('[data-a]');
   if (!el) return;
   const fn = ACT[el.dataset.a];
-  if (fn) { e.preventDefault(); fn(el.dataset, el); }
+  if (!fn) return;
+  e.preventDefault();
+  const k = [el.dataset.a, el.dataset.v, el.dataset.i, el.dataset.k].join('|'), now = Date.now();
+  const dbl = !RAPID.has(el.dataset.a) && lastTap.k === k && now - lastTap.t < 400;
+  lastTap = { k, t: now };
+  if (!dbl) fn(el.dataset, el);
 });
 
 // ---------- inputs ----------
@@ -1318,12 +1541,12 @@ const FIELD = {
   setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = v === '' ? null : Number(String(v).replace(',', '.')); saveSoon(); },
   woNote: (v) => { S.active.note = v; saveSoon(); },
   tr: (v, d) => { TR[d.k] = v; },
-  j: (v, d) => { const j = jEntry(); j[d.k] = v; j.updated = Date.now(); saveSoon(); },
-  jAlt: (v, d) => { const j = jEntry(); j.alt = j.alt || ['', '', '']; j.alt[Number(d.i)] = v; saveSoon(); },
-  rv: (v, d) => { const wk = reviewWeek(); S.reviews[wk] = S.reviews[wk] || {}; S.reviews[wk][d.k] = v; saveSoon(); },
+  j: (v, d) => { const j = jEntry(); j[d.k] = v; touch(j, d.k); saveSoon(); },
+  jAlt: (v, d) => { const j = jEntry(); j.alt = j.alt || ['', '', '']; j.alt[Number(d.i)] = v; touch(j, 'alt'); saveSoon(); },
+  rv: (v, d) => { const wk = reviewWeek(); S.reviews[wk] = S.reviews[wk] || {}; S.reviews[wk][d.k] = v; touch(S.reviews[wk], d.k); saveSoon(); },
   gemQ: (v) => { gemQuery = v; const list = gems().filter((g) => !v || (g.person + ' ' + (g.meaning || '')).toLowerCase().includes(v.toLowerCase())); $('#gemlist').innerHTML = gemList(list); },
-  time: (v, d) => { if (v) { S.settings.times[d.k] = v; save(); const a = document.querySelector(`[data-cal="${d.k}"]`); const r = REMS.find((x) => x.k === d.k); if (a && r) a.href = calUrl(r); } },
-  start: (v) => { if (v) { S.settings.start = v; save(); } },
+  time: (v, d) => { if (v) { S.settings.times[d.k] = v; changed(); save(); const a = document.querySelector(`[data-cal="${d.k}"]`); const r = REMS.find((x) => x.k === d.k); if (a && r) a.href = calUrl(r); } },
+  start: (v) => { if (isDay(v)) { S.settings.start = v; changed(); save(); } },
 };
 document.addEventListener('input', (e) => {
   const el = e.target.closest('[data-f]');
@@ -1331,10 +1554,11 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.dataset && el.dataset.f === 'import' && el.files && el.files[0]) { readImport(el.files[0]); el.value = ''; }
+  if (el.dataset && el.dataset.f === 'import') { dialogUntil = 0; if (el.files && el.files[0]) { readImport(el.files[0]); el.value = ''; } }
   if (el.dataset && el.dataset.f === 'encToggle') { S.settings.encBackup = el.checked; save(); render(); }
   if (el.dataset && el.dataset.f === 'start') render();
 });
+document.addEventListener('cancel', (e) => { if (e.target && e.target.id === 'imp') dialogUntil = 0; }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'ipw') ACT.impPw();
   if (e.key === 'Enter' && e.target.id === 'pw2') ACT.pwSet();
@@ -1348,7 +1572,8 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     // auto-lock after the chosen time in the background (never during a running meditation)
-    if (LOCK && !LOCKED && hiddenAt && !MED && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
+    const inDialog = Date.now() < dialogUntil;
+    if (LOCK && !LOCKED && hiddenAt && !MED && !inDialog && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
     hiddenAt = 0;
     if (MED && !MED.paused) { keepAwake(true); medTick(); }
     if (route === 'heute' || LOCKED) render();
@@ -1359,7 +1584,10 @@ document.addEventListener('visibilitychange', () => {
 (async () => {
   try { BIO_AVAIL = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { BIO_AVAIL = false; }
   await load();
-  try { hasUndo = !!(await idbGet('undo')); } catch (e) { /* ignore */ }
+  try {
+    hasUndo = !!(await idbGet('undo')); undoAt = Number(await idbGet('undoAt')) || 0;
+    if (hasUndo && !undoOpen()) await dropUndo();
+  } catch (e) { IDB_OK = false; hasUndo = false; }
   render();
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

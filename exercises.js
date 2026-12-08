@@ -151,6 +151,7 @@
   // Two poses with an arrow between them.
   function figureSVG(id) {
     const ex = EX[id];
+    if (!ex.poses) return '';
     const [a, b] = ex.poses;
     return `<svg class="fig-ex" viewBox="0 -22 214 120" role="img" aria-label="${ex.name}: Start- und Endposition">
       <g>${FLOOR}${body(a)}</g>
@@ -162,6 +163,7 @@
   // Small thumbnail: end pose only.
   function thumbSVG(id) {
     const ex = EX[id];
+    if (!ex.poses) return '<svg class="fig-th" viewBox="0 0 100 100" aria-hidden="true"><path class="own" d="M28 50h44M22 36v28M14 42v16M78 36v28M86 42v16"/></svg>';
     return `<svg class="fig-th" viewBox="0 -22 100 120" aria-hidden="true">${FLOOR}${body(ex.poses[ex.thumb ?? 1])}</svg>`;
   }
 

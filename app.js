@@ -34,7 +34,7 @@ const DEF = () => ({
     times: { med: '07:00', train: '17:30', check: '13:00', journal: '21:00', review: '18:00' },
     lastExport: null,
   },
-  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null,
+  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null, customEx: {}, extra: null, audRun: null,
 });
 let S;
 const SCHEMA = 2;
@@ -67,7 +67,7 @@ function cleanActive(a) {
   return Object.assign({}, a, {
     id: str(a.id) || uid(), date: isDay(a.date) ? a.date : today(), day: a.day === 'B' ? 'B' : 'A',
     week: Math.max(1, Math.round(numOr(a.week, 1))), phase: [1, 2, 3].includes(Number(a.phase)) ? Number(a.phase) : 1,
-    exIds, sets, notes, idx: Math.min(exIds.length - 1, Math.max(0, Math.round(numOr(a.idx, 0)))),
+    exIds, xids: Array.isArray(a.xids) ? a.xids.filter((id) => exIds.includes(id)) : [], sets, notes, idx: Math.min(exIds.length - 1, Math.max(0, Math.round(numOr(a.idx, 0)))),
     before: lvl(a.before), after: lvl(a.after), note: str(a.note), startedAt: numOr(a.startedAt, Date.now()), finishing: !!a.finishing,
   });
 }
@@ -95,6 +95,7 @@ function normalize(raw) {
   const d = DEF();
   if (!isObj(raw)) return d;
   const s = Object.assign(d, raw);
+  s.customEx = cleanCustom(raw.customEx); regCustom(s.customEx); // before the sets are cleaned
   const rs = isObj(raw.settings) ? raw.settings : {}, def = DEF().settings;
   const times = {};
   Object.keys(def.times).forEach((k) => { const t = isObj(rs.times) ? rs.times[k] : null; times[k] = typeof t === 'string' && /^\d\d:\d\d$/.test(t) ? t : def.times[k]; });
@@ -104,6 +105,7 @@ function normalize(raw) {
     trainDays: Array.isArray(rs.trainDays) ? [...new Set(rs.trainDays.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))].sort() : def.trainDays,
     medMin: mm != null && mm >= 1 && mm <= 120 ? mm : def.medMin,
     medMode: MODES[rs.medMode] ? rs.medMode : def.medMode,
+    medSrc: rs.medSrc === 'audio' ? 'audio' : 'timer',
     times,
     lastExport: isDay(rs.lastExport) ? rs.lastExport : null,
     encBackup: rs.encBackup === undefined ? true : !!rs.encBackup,
@@ -119,7 +121,7 @@ function normalize(raw) {
     });
   });
   s.meditations = arr('meditations').filter((m) => isDay(m.date)).map((m) => Object.assign({}, m, {
-    min: Math.max(0, Math.round(numOr(m.min, 0))), mode: MODES[m.mode] ? m.mode : 'atem', ts: numOr(m.ts, pdate(m.date).getTime()),
+    min: Math.max(0, Math.round(numOr(m.min, 0))), mode: MODES[m.mode] || m.mode === 'audio' ? m.mode : 'atem', ts: numOr(m.ts, pdate(m.date).getTime()), title: str(m.title).slice(0, 80),
   }));
   s.checks = arr('checks').filter((c) => numOr(c.ts) != null && lvl(c.level) != null).map((c) => Object.assign({}, c, { ts: Number(c.ts), level: lvl(c.level) }));
   s.calm = arr('calm').filter((c) => numOr(c.ts) != null).map((c) => ({ ts: Number(c.ts), logged: !!c.logged }));
@@ -133,6 +135,10 @@ function normalize(raw) {
   const mr = raw.medRun;
   s.medRun = isObj(mr) && numOr(mr.total) > 0 && numOr(mr.end) != null && MODES[mr.mode]
     ? { total: Number(mr.total), end: Number(mr.end), mode: mr.mode, paused: !!mr.paused, left: Math.max(0, numOr(mr.left, 0)), date: isDay(mr.date) ? mr.date : today() } : null;
+  const xe = raw.extra;
+  s.extra = isObj(xe) && isDay(xe.date) && Array.isArray(xe.ids) ? { date: xe.date, ids: [...new Set(xe.ids.filter((id) => typeof id === 'string' && EX[id]))] } : null;
+  const ar = raw.audRun;
+  s.audRun = isObj(ar) && numOr(ar.played) > 0 ? { name: str(ar.name).slice(0, 80), played: Number(ar.played), date: isDay(ar.date) ? ar.date : today() } : null;
   const ld = numOr(raw.ladder, 1);
   s.ladder = ld >= 1 && ld <= 5 ? Math.round(ld) : 1;
   s.welcomed = !!raw.welcomed;
@@ -281,6 +287,7 @@ function mergeState(cur, inc) {
   Object.entries(inc.journal).forEach(([d, j]) => { const c = out.journal[d]; out.journal[d] = c ? mergeEntry(c, j, J_TEXT, true) : j; });
   Object.entries(inc.reviews).forEach(([k, r]) => { const c = out.reviews[k]; out.reviews[k] = c ? mergeEntry(c, r, R_TEXT, false) : r; });
   out.ladder = Math.max(cur.ladder || 1, inc.ladder || 1);
+  out.customEx = Object.assign({}, inc.customEx || {}, out.customEx);
   // settings: the side that changed them last wins; a fresh device takes them over
   if (fresh || (inc.settings.changedAt || 0) > (cur.settings.changedAt || 0)) out.settings = Object.assign({}, inc.settings);
   if (fresh) out.welcomed = true;
@@ -407,11 +414,13 @@ function suggest(id, ph) {
   const allTop = last.sets.length >= t.sets && last.sets.every((s) => Number(s.reps) >= t.hi);
   const lastTxt = ex.bw ? reps.join(' / ') : `${num(kg)} ${ex.unit} × ${reps.join(' / ')}`;
   if (allTop && !ex.bw) return { kg: kg + ex.inc, reps: t.lo, note: `Letztes Mal ${lastTxt}. Alle Sätze geschafft: <b>heute +${num(ex.inc)} kg</b>.`, prev: `Letztes Mal ${lastTxt}.` };
-  if (allTop && ex.bw) return { kg: null, reps: Math.max(...reps.map((r) => Number(r) || 0)) + 2, note: `Letztes Mal ${lastTxt}. Alles geschafft: <b>heute +2 Wdh.</b> oder langsamer ausführen.` };
+  if (allTop && ex.bw) { const up = ex.kind === 'carry' ? 5 : 2; return { kg: null, reps: Math.max(...reps.map((r) => Number(r) || 0)) + up, note: `Letztes Mal ${lastTxt}. Alles geschafft: <b>heute +${up} ${repUnit(id)}</b>${ex.kind === 'carry' ? '' : ' oder langsamer ausführen'}.` }; }
   return { kg: ex.bw ? null : kg, reps: Math.min(t.hi, Math.max(t.lo, Number(reps[0]) || t.lo)), note: `Letztes Mal ${lastTxt}.`, prev: `Letztes Mal ${lastTxt}.` };
 }
 function startWorkout(day, before) {
   const w = weekNo(), ph = phaseOf(w), ids = dayList(day, ph), sets = {}, notes = {};
+  const xids = extrasToday().filter((id) => !ids.includes(id));
+  ids.push(...xids);
   const gap = daysSinceTraining(), easy = gap != null && gap >= PAUSE_DAYS;
   ids.forEach((id) => {
     const s = suggest(id, ph), t = target(id, ph);
@@ -420,17 +429,18 @@ function startWorkout(day, before) {
     notes[id] = s.note;
     sets[id] = Array.from({ length: t.sets }, () => ({ kg: s.kg, reps: s.reps, done: false }));
   });
-  S.active = { id: uid(), date: today(), day, week: w, phase: ph, exIds: ids, sets, notes, idx: 0, before, startedAt: Date.now() };
+  S.active = { id: uid(), date: today(), day, week: w, phase: ph, exIds: ids, xids, sets, notes, idx: 0, before, startedAt: Date.now() };
+  S.extra = null;
   save();
 }
 
 // ---------- router ----------
-const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit'];
-const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'ruhe', tagebuch: 'tagebuch' };
+const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit', 'bilder'];
+const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'med', meditation: 'med', tagebuch: 'tagebuch' };
 let route = 'heute', lastRoute = null;
 const ENTER = {
   tagebuch: () => { jDate = jPending && jPending <= today() ? jPending : today(); jPending = null; jStep = 0; },
-  meditation: () => { if (!MED) MEDSEL = {}; },
+  meditation: () => { if (!MED) MEDSEL = {}; audEditing = false; },
   rueckblick: () => { rvWeek = null; rvWeek = reviewWeek(); },
 };
 let observers = [];
@@ -448,7 +458,7 @@ function render() {
   if (route !== lastRoute) { if (ENTER[route]) ENTER[route](); lastRoute = route; }
   observers.forEach((o) => o.disconnect()); observers = [];
   if (route !== 'ruhe') stopBreath();
-  document.body.classList.toggle('immersive', route === 'ruhe' || (route === 'meditation' && !!MED));
+  document.body.classList.toggle('immersive', route === 'ruhe' || (route === 'meditation' && (!!MED || !!AUD)));
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (TAB_OF[route] || 'mehr')));
   try {
     $('#view').innerHTML = VIEWS[route]();
@@ -503,14 +513,14 @@ function vHeute() {
   const oc = openCalm();
   if (oc) cards.push(`<article class="card"><div class="card-when">Ruhe-Moment um ${fmtTime(oc.ts)}</div><h3>Kurz festhalten, was passiert ist?</h3><p class="small muted">Zwei Minuten, ohne Urteil. Daraus lernst du deine Muster kennen.</p><div class="row"><a class="btn" href="#moment">Festhalten</a><button class="link" data-a="calmSkip" data-ts="${oc.ts}">Nicht nötig</button></div></article>`);
 
-  const medCard = `<article class="card ${hr < 12 ? 'hi' : ''}"><div class="card-when">Meditation</div><h3>${S.settings.medMin} Minuten Ruhe</h3><p class="small muted">${MODES[S.settings.medMode].name}. Setz dich hin, starte, Augen zu.</p><a class="btn ${hr < 12 ? 'light' : ''}" href="#meditation">Starten</a></article>`;
+  const medCard = `<article class="card ${hr < 12 ? 'hi' : ''}"><div class="card-when">Meditation</div><h3>${S.settings.medSrc === 'audio' && auds().length ? 'Mit deinem Audio' : `${S.settings.medMin} Minuten Ruhe`}</h3><p class="small muted">${S.settings.medSrc === 'audio' && auds().length ? 'Kopfhörer rein, Augen zu. Die App zählt mit.' : `${MODES[S.settings.medMode].name}. Setz dich hin, starte, Augen zu.`}</p><a class="btn ${hr < 12 ? 'light' : ''}" href="#meditation">Starten</a></article>`;
   const day = S.active ? S.active.day : nextDay();
   const trainCard = S.active
     ? `<article class="card hi"><div class="card-when">Training läuft</div><h3>Tag ${S.active.day} · Übung ${S.active.idx + 1} von ${S.active.exIds.length}</h3><a class="btn light" href="#training">Weiter</a></article>`
     : `<article class="card ${hr >= 12 && hr < 20 ? 'hi' : ''}"><div class="card-when">Training · Woche ${w}</div><h3>Tag ${day}: ${dayList(day, ph).map((id) => EX[id].name.split(' (')[0]).join(', ')}</h3><a class="btn ${hr >= 12 && hr < 20 ? 'light' : ''}" href="#training">Zum Training</a></article>`;
   const jCard = `<article class="card ${hr >= 18 ? 'hi' : ''}"><div class="card-when">Tagebuch</div><h3>3 Fragen, 3 Minuten</h3><p class="small muted">Ein Mensch heute · eine andere Erklärung · ein kleiner Kontakt</p><a class="btn ${hr >= 18 ? 'light' : ''}" href="#tagebuch">Schreiben</a></article>`;
 
-  if (MED) cards.push(`<article class="card hi"><div class="card-when">Meditation läuft</div><h3>${MODES[MED.mode].name}</h3><a class="btn light" href="#meditation">Zurück zur Meditation</a></article>`);
+  if (MED || AUD) cards.push(`<article class="card hi"><div class="card-when">Meditation läuft</div><h3>${MED ? MODES[MED.mode].name : esc(AUD.name)}</h3><a class="btn light" href="#meditation">Zurück zur Meditation</a></article>`);
   else if (medDone) done.push('Meditation'); else if (hr < 12) cards.push(medCard);
   if (S.active) cards.push(trainCard);
   else if (trainDone) done.push('Training');
@@ -527,7 +537,7 @@ function vHeute() {
       }
     }
   }
-  if (!MED && !medDone && hr >= 12) cards.push(medCard);
+  if (!MED && !AUD && !medDone && hr >= 12) cards.push(medCard);
   if (jDone) done.push('Tagebuch'); else cards.push(jCard);
   if (reviewDue) cards.push(`<article class="card"><div class="card-when">Sonntag</div><h3>Wochenrückblick</h3><p class="small muted">Die Zahlen sind schon ausgefüllt. Du beantwortest nur 3 Fragen.</p><a class="btn" href="#rueckblick">Öffnen</a></article>`);
 
@@ -540,6 +550,7 @@ function vHeute() {
   <p class="muted small" style="margin:0">${fmtDate(t)} · Woche ${w} · Phase ${ph}</p>
   <h1>${greet}</h1>
   <div style="height:8px"></div>
+  ${motivCard()}
   ${cards.join('')}
   <article class="card"><div class="row between"><h3>Anspannung gerade?</h3>${lastCheck ? `<span class="tiny">zuletzt ${esc(lastCheck.level)} · ${dkey(new Date(lastCheck.ts)) === t ? fmtTime(lastCheck.ts) : fmtShort(dkey(new Date(lastCheck.ts)))}</span>` : ''}</div>
     <p class="tiny" style="margin-bottom:10px">1 = völlig ruhig · 10 = kurz vorm Explodieren${todayChecks.length ? ` · heute ${todayChecks.length}× notiert` : ''}</p>
@@ -555,7 +566,7 @@ let dayOverride = null;
 function vTraining() {
   if (S.active) return S.active.finishing ? vFinish() : vWorkout();
   const w = weekNo(), ph = phaseOf(w), day = dayOverride || nextDay(), other = day === 'A' ? 'B' : 'A';
-  const ids = dayList(day, ph);
+  const ids = dayList(day, ph), xs = extrasToday().filter((id) => !ids.includes(id));
   const recent = S.workouts.slice(-6).reverse();
   const gap = daysSinceTraining(), lastPh = S.workouts.length ? S.workouts[S.workouts.length - 1].phase : ph;
   return `
@@ -567,6 +578,8 @@ function vTraining() {
   <p class="lead small">${ph === 1 ? 'Technik vor Gewicht. Jeder Satz endet mit 3–4 Wiederholungen Reserve.' : ph === 2 ? 'Grundübungen schwerer, Hilfsübungen im Volumen. 2–3 Wiederholungen Reserve.' : 'Kraftphase: wenige, schwere Wiederholungen. Alle 6–8 Wochen eine leichte Woche.'}</p>
   <article class="card">
     ${ids.map((id) => { const t = target(id, ph); return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name}</div><div class="tiny">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)}</div></div></div>`; }).join('')}
+    ${xs.map((id) => { const t = target(id, ph); return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name} <span class="xtag">dazu</span></div><div class="tiny">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)}</div></div><button class="x-rm" data-a="exRm" data-i="${esc(id)}" aria-label="Wieder entfernen">✕</button></div>`; }).join('')}
+    <button class="link" data-a="exPick">+ Übung für heute dazu</button>
   </article>
   <article class="card">
     <h3>Anspannung vorher</h3>
@@ -580,7 +593,7 @@ function vTraining() {
 }
 function vWorkout() {
   const A = S.active, id = A.exIds[A.idx], ex = EX[id], t = target(id, A.phase), sets = A.sets[id];
-  const last = A.idx === A.exIds.length - 1;
+  const last = A.idx === A.exIds.length - 1, isX = (A.xids || []).includes(id), canRm = isX && !sets.some((s) => s.done);
   const q = encodeURIComponent(ex.video);
   return `
   <div class="wo-top">
@@ -588,9 +601,9 @@ function vWorkout() {
     <span class="tiny">Tag ${A.day} · ${A.idx + 1}/${A.exIds.length}</span>
     <button class="link" data-a="abortWo">Abbrechen</button>
   </div>
-  <div class="fig-card">${figureSVG(id)}<div class="fig-cap"><span>Start</span><span>Ende</span></div></div>
-  <h1>${ex.name}</h1>
-  <ul class="cues">${ex.cues.map((c) => `<li>${c}</li>`).join('')}</ul>
+  ${ex.poses ? `<div class="fig-card">${figureSVG(id)}<div class="fig-cap"><span>Start</span><span>Ende</span></div></div>` : ''}
+  <h1>${ex.name}${isX ? ' <span class="xtag">dazu</span>' : ''}</h1>
+  ${ex.cues.length ? `<ul class="cues">${ex.cues.map((c) => `<li>${c}</li>`).join('')}</ul>` : ''}
   <span class="target">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)} · ${t.rir} Reserve</span>
   <p class="hint">${noteHTML(A.notes[id])}</p>
   ${sets.map((s, i) => `
@@ -605,7 +618,8 @@ function vWorkout() {
   <div class="wo-nav">
     <button class="btn ghost" data-a="woPrev" ${A.idx === 0 ? 'disabled' : ''}>Zurück</button>
     <button class="btn" data-a="${last ? 'woFinish' : 'woNext'}">${last ? 'Abschließen' : 'Nächste Übung'}</button>
-  </div>`;
+  </div>
+  <div class="row between"><button class="link" data-a="exPick">+ Weitere Übung für heute</button>${canRm ? `<button class="link" data-a="exRm" data-i="${esc(id)}" style="color:#b33a2f">Übung entfernen</button>` : ''}</div>`;
 }
 const toVal = (v) => { const n = numOr(String(v).replace(',', '.')); return n == null ? null : Math.max(0, n); };
 const findWo = (k) => S.workouts.find((w) => woKey(w) === k);
@@ -687,21 +701,26 @@ let MEDSEL = {}; // choice for this session; the saved default stays
 let medDoneInfo = null;
 function vMeditation() {
   if (MED) return vMedRun();
+  if (AUD) return vAudRun();
   const def = S.settings, st = { medMin: MEDSEL.min || def.medMin, medMode: MEDSEL.mode || def.medMode }, wk = monday(today());
   const differs = st.medMin !== def.medMin || st.medMode !== def.medMode;
   const weekMin = S.meditations.filter((m) => m.date >= wk).reduce((a, m) => a + m.min, 0);
   const weekDays = new Set(S.meditations.filter((m) => m.date >= wk).map((m) => m.date)).size;
+  const src = def.medSrc === 'audio' ? 'audio' : 'timer', na = auds().length;
   return `
   ${medDoneInfo ? `<article class="card soft"><h3>${medDoneInfo} Minuten ✓</h3><p class="small">Wie angespannt bist du jetzt?</p>${scaleChips('medAfter', null)}</article>` : ''}
   <h1>Meditation</h1>
   <p class="lead small">Diese Woche: ${weekMin} Min. an ${weekDays} ${weekDays === 1 ? 'Tag' : 'Tagen'}</p>
+  <a class="calm-now" href="#ruhe"><span class="calm-now-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/></svg></span><div class="grow"><b>Sofort runterkommen</b><div class="small">30 Sekunden atmen, wenn es brodelt</div></div><span class="chev">›</span></a>
+  <div class="chips seg2">${[['timer', 'Timer'], ['audio', `Eigene Audios${na ? ` (${na})` : ''}`]].map(([k, n]) => `<button class="chip ${src === k ? 'on' : ''}" data-a="medSrc" data-v="${k}">${n}</button>`).join('')}</div>
+  ${src === 'audio' ? audPanel() : `
   <h3>Dauer</h3>
   <div class="chips" style="margin:8px 0 18px">${[5, 10, 15, 20].map((m) => `<button class="chip ${st.medMin === m ? 'on' : ''}" data-a="medMin" data-v="${m}">${m} Min.</button>`).join('')}</div>
   <h3 style="margin-bottom:8px">Art</h3>
   ${Object.entries(MODES).map(([k, m]) => `<button class="mode ${st.medMode === k ? 'on' : ''}" data-a="medMode" data-v="${k}"><b>${m.name}</b>${st.medMode === k ? `<p>${m.text}</p>` : ''}</button>`).join('')}
   <button class="btn block mt" data-a="medStart">Starten</button>
   ${differs ? `<p class="tiny center mt">Standard: ${def.medMin} Min. ${MODES[def.medMode].name} · <button class="link" data-a="medDefault" style="display:inline;padding:0">${st.medMin} Min. ${MODES[st.medMode].name} als Standard</button></p>` : ''}
-  <p class="tiny center mt">Der Bildschirm bleibt an. Ein Gong am Anfang und am Ende.</p>`;
+  <p class="tiny center mt">Der Bildschirm bleibt an. Ein Gong am Anfang und am Ende.</p>`}`;
 }
 function vMedRun() {
   const m = MODES[MED.mode];
@@ -769,7 +788,7 @@ function vRuhe() {
       </div></div></div>`;
   }
   return `<div class="night"><div class="night-in">
-    <div class="row between"><span class="muted small">Physiologischer Seufzer</span><a class="link" href="#heute">Schließen</a></div>
+    <div class="row between"><span class="muted small">Physiologischer Seufzer</span><a class="link" href="#meditation">Schließen</a></div>
     <div class="breath"><div class="breath-ring"><span id="brcue">Einatmen</span></div></div>
     <p class="center muted" id="brn">Runde 1 von 3</p>
     <p class="center tiny" style="max-width:340px;margin:0 auto 10px">Durch die Nase einatmen, oben kurz nachatmen, dann lang durch den Mund ausatmen.</p>
@@ -878,7 +897,7 @@ function vRueckblick() {
     <div class="stat"><b>${st.wos} / ${S.settings.trainDays.length}</b><span>Trainings</span></div>
     <div class="stat"><b>${st.medMin} Min.</b><span>Meditation an ${st.medDays} ${st.medDays === 1 ? 'Tag' : 'Tagen'}</span></div>
     <div class="stat"><b>${st.jd} / 7</b><span>Tagebuch-Tage</span></div>
-    <div class="stat"><b>${st.avg == null ? '–' : num(Math.round(st.avg * 10) / 10)}</b><span>Ø Anspannung · ${st.calm}× Ruhe-Button</span></div>
+    <div class="stat"><b>${st.avg == null ? '–' : num(Math.round(st.avg * 10) / 10)}</b><span>Ø Anspannung · ${st.calm}× Atempause</span></div>
   </div>
   <label class="f" for="r1">Was hat mich diese Woche an Menschen positiv überrascht?</label><textarea id="r1" data-f="rv" data-k="surprise">${esc(r.surprise)}</textarea>
   <label class="f" for="r2">Wo lag ich mit meiner Erwartung an andere daneben?</label><textarea id="r2" data-f="rv" data-k="wrong">${esc(r.wrong)}</textarea>
@@ -916,8 +935,8 @@ function vVerlauf() {
   const weeks = [];
   for (let i = 0; i < 8; i++) { const wk = addDays(monday(today()), -7 * i); if (wk >= monday(S.settings.start)) weeks.push(wk); }
   // only exercises with weights you actually logged (all of them while there is no data yet)
-  const withData = Object.keys(LIFTS).filter(hasLift);
-  const lifts = Object.fromEntries((withData.length ? withData : ['goblet', 'bench', 'rdl', 'trapbar']).map((k) => [k, LIFTS[k]]));
+  const withData = Object.keys(LIFTS).concat(Object.keys(S.customEx)).filter((k) => EX[k] && !EX[k].bw && hasLift(k));
+  const lifts = Object.fromEntries((withData.length ? withData : ['goblet', 'bench', 'rdl', 'trapbar']).map((k) => [k, LIFTS[k] || EX[k].name]));
   if (!liftSel || !lifts[liftSel]) liftSel = Object.keys(lifts)[0];
   return `
   <h1>Verlauf</h1>
@@ -966,6 +985,354 @@ function lineChart(id, pts, fixed) {
       <path class="ln" d="${path}"/>${dots}${lab.map((i) => `<text x="${x(i)}" y="${H - 5}" text-anchor="${i === 0 && n > 1 ? 'start' : i === n - 1 && n > 1 ? 'end' : 'middle'}">${pts[i].label}</text>`).join('')}</svg>`;
   };
   const ro = new ResizeObserver(draw); ro.observe(box); observers.push(ro);
+}
+
+// ---------- MEDIA: motivation pictures and meditation audio ----------
+// Own IndexedDB entries ('m:<id>' plus the list 'mediaIdx'), never in the state, its localStorage mirror or backups.
+// With the app lock on, the pictures and the list are encrypted with the data key; audio files stay plain (size).
+let MEDIA = null; // [{ id, kind: 'img' | 'aud', name, type, size, added, dur, cap }]
+const mediaURLs = new Map();
+let mediaBusy = false, idxT = null;
+const imgs = () => (MEDIA || []).filter((m) => m.kind === 'img');
+const auds = () => (MEDIA || []).filter((m) => m.kind === 'aud');
+const mediaMeta = (id) => (MEDIA || []).find((m) => m.id === id);
+async function mediaLoad() {
+  let list = null;
+  try { list = await decStore(await idbGet('mediaIdx')); } catch (e) { list = null; }
+  MEDIA = (Array.isArray(list) ? list : []).filter((m) => isObj(m) && typeof m.id === 'string' && (m.kind === 'img' || m.kind === 'aud')).map((m) => ({
+    id: m.id, kind: m.kind, name: str(m.name).slice(0, 80), type: str(m.type), size: numOr(m.size, 0), added: numOr(m.added, 0), dur: numOr(m.dur, 0), cap: str(m.cap).slice(0, 140),
+  }));
+}
+const mediaIdxSave = async () => idbSet('mediaIdx', await encStore(JSON.stringify(MEDIA || []), Date.now()));
+const idxSoon = () => { clearTimeout(idxT); idxT = setTimeout(() => { mediaIdxSave().catch(() => toast('Speichern fehlgeschlagen')); }, 400); };
+async function encRec(blob) {
+  const iv = rnd(12);
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, DK, await blob.arrayBuffer());
+  return { enc: 1, iv, data, type: blob.type };
+}
+async function decRec(r) { return new Blob([await crypto.subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, DK, r.data)], { type: r.type }); }
+async function mediaBlob(id) {
+  const r = await idbGet('m:' + id);
+  if (!r) return null;
+  return r.enc ? decRec(r) : r.blob;
+}
+async function mediaURL(id) {
+  if (mediaURLs.has(id)) return mediaURLs.get(id);
+  let b = null;
+  try { b = await mediaBlob(id); } catch (e) { b = null; }
+  if (!b) return null;
+  const u = URL.createObjectURL(b); mediaURLs.set(id, u); return u;
+}
+function mediaForget() { mediaURLs.forEach((u) => URL.revokeObjectURL(u)); mediaURLs.clear(); MEDIA = null; }
+async function mediaPut(meta, blob) {
+  await idbSet('m:' + meta.id, LOCK && meta.kind === 'img' ? await encRec(blob) : { blob });
+  MEDIA.push(meta);
+  await mediaIdxSave();
+}
+async function mediaDel(id) {
+  try { await idbDel('m:' + id); } catch (e) { /* ignore */ }
+  const u = mediaURLs.get(id); if (u) { URL.revokeObjectURL(u); mediaURLs.delete(id); }
+  MEDIA = (MEDIA || []).filter((m) => m.id !== id);
+  await mediaIdxSave();
+}
+// pictures switch between encrypted and plain when the lock goes on or off (needs the data key)
+async function mediaRecrypt(on) {
+  if (!MEDIA) await mediaLoad();
+  for (const m of imgs()) {
+    const r = await idbGet('m:' + m.id); if (!r) continue;
+    if (on && !r.enc) await idbSet('m:' + m.id, await encRec(r.blob));
+    else if (!on && r.enc) await idbSet('m:' + m.id, { blob: await decRec(r) });
+  }
+  await mediaIdxSave();
+}
+async function mediaWipe() {
+  try {
+    const db = await getDB();
+    const keys = await new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).getAllKeys(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    for (const k of keys) if (typeof k === 'string' && (k.startsWith('m:') || k === 'mediaIdx')) await idbDel(k);
+  } catch (e) { /* ignore */ }
+  mediaForget(); MEDIA = [];
+}
+async function roomFor(bytes) {
+  try { const e = await navigator.storage.estimate(); return !e.quota || e.quota - e.usage > bytes * 1.2 + 20e6; } catch (e) { return true; }
+}
+// pictures are scaled to at most 1600 px: sharp on a phone, small on disk
+async function shrink(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch (e) { return null; } // a format the phone can't show
+  const s = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  if (s === 1 && file.size < 700e3) { if (bmp.close) bmp.close(); return file; }
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  if (bmp.close) bmp.close();
+  return new Promise((res) => c.toBlob((b) => res(b || file), 'image/jpeg', 0.85));
+}
+async function addImages(files) {
+  if (mediaBusy || !files.length) return;
+  mediaBusy = true; toast('Bilder werden gespeichert …');
+  let ok = 0, bad = 0;
+  try {
+    if (!MEDIA) await mediaLoad();
+    for (const f of files) {
+      if (!/^image\//.test(f.type)) { bad++; continue; }
+      const b = await shrink(f);
+      if (!b) { bad++; continue; }
+      if (!(await roomFor(b.size))) { toast('Kein Platz mehr auf dem Handy'); break; }
+      await mediaPut({ id: uid(), kind: 'img', name: str(f.name).slice(0, 80), type: b.type || f.type, size: b.size, added: Date.now(), dur: 0, cap: '' }, b);
+      ok++;
+    }
+    if (ok) toast(`${ok} ${ok === 1 ? 'Bild' : 'Bilder'} gespeichert${bad ? ` · ${bad} ließ sich nicht öffnen` : ''}`);
+    else if (bad) toast('Dieses Bildformat kann das Handy nicht anzeigen');
+  } catch (e) { toast('Speichern fehlgeschlagen'); }
+  mediaBusy = false; motivPick = null;
+  render();
+}
+function audioDur(blob) {
+  return new Promise((res) => {
+    const u = URL.createObjectURL(blob), a = new Audio();
+    let done = false;
+    const end = (v) => { if (done) return; done = true; URL.revokeObjectURL(u); res(v); };
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => end(Number.isFinite(a.duration) && a.duration > 0 ? a.duration : -1); // -1: playable, length unknown
+    a.onerror = () => end(0);
+    setTimeout(() => end(0), 10000);
+    a.src = u;
+  });
+}
+async function addAudio(f) {
+  if (mediaBusy || !f) return;
+  if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm)$/i.test(f.name)) { toast('Das ist keine Audiodatei'); return; }
+  mediaBusy = true; toast('Audio wird gespeichert …');
+  try {
+    if (!MEDIA) await mediaLoad();
+    if (!(await roomFor(f.size))) toast('Nicht genug Speicher frei für diese Datei');
+    else {
+      const dur = await audioDur(f);
+      if (!dur) toast('Diese Datei kann das Handy nicht abspielen');
+      else {
+        await mediaPut({ id: uid(), kind: 'aud', name: str(f.name).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').trim().slice(0, 80) || 'Audio', type: f.type, size: f.size, added: Date.now(), dur, cap: '' }, f);
+        toast('Audio gespeichert');
+      }
+    }
+  } catch (e) { toast('Speichern fehlgeschlagen'); }
+  mediaBusy = false;
+  render();
+}
+// fill <img data-mid> placeholders once the pictures are read
+function fillMedia() {
+  document.querySelectorAll('img[data-mid]').forEach(async (im) => { const u = await mediaURL(im.dataset.mid); if (u && im.isConnected) im.src = u; });
+}
+
+// ---------- MOTIVATIONSBILDER ----------
+let motivPick = null; // picture shown on "Heute", picked anew when the app is opened again
+function motivCard() {
+  const list = imgs();
+  if (!list.length) return '';
+  if (motivPick == null || motivPick >= list.length) motivPick = Math.floor(Math.random() * list.length);
+  const m = list[motivPick];
+  return `<button class="motiv" data-a="vwOpen" data-i="${motivPick}" aria-label="Motivationsbilder ansehen"><img data-mid="${esc(m.id)}" alt="">
+    ${m.cap ? `<span class="motiv-cap">${esc(m.cap)}</span>` : ''}${list.length > 1 ? `<span class="motiv-n">${list.length} Bilder</span>` : ''}</button>`;
+}
+function vBilder() {
+  const list = imgs();
+  return `
+  <h1>Motivationsbilder</h1>
+  <p class="lead small">Bilder, die dich daran erinnern, warum du das machst. Eins davon steht auf „Heute“ ganz oben. Antippen zeigt alle im Vollbild, wischen blättert.</p>
+  <label class="btn block file-btn" for="imgUp">${list.length ? '+ Weitere Bilder' : '+ Bilder hinzufügen'}</label>
+  <input type="file" id="imgUp" accept="image/*" multiple hidden data-f="imgUp">
+  ${list.length ? `<div class="pics">${list.map((m, i) => `<div class="pic"><button class="pic-img" data-a="vwOpen" data-i="${i}" aria-label="Bild ${i + 1} groß ansehen"><img data-mid="${esc(m.id)}" alt=""></button>
+    <input type="text" maxlength="140" placeholder="Text dazu (optional)" value="${esc(m.cap)}" data-f="imgCap" data-i="${esc(m.id)}" aria-label="Text zu Bild ${i + 1}">
+    <button class="link" data-a="imgDel" data-i="${esc(m.id)}" style="color:#b33a2f">Entfernen</button></div>`).join('')}</div>` : '<p class="empty">Noch keine Bilder.</p>'}
+  <p class="tiny">Die Bilder bleiben nur auf diesem Handy${LOCK ? ' und sind mit der App-Sperre verschlüsselt' : ''}. Sie sind nicht im Backup: Behalte die Originale in deiner Galerie.</p>`;
+}
+// full-screen viewer, outside the normal views so a re-render doesn't close it
+let VW = null; // { ids, i, pushed }
+let vwX = null;
+function openViewer(i) {
+  const list = imgs(); if (!list.length) return;
+  VW = { ids: list.map((m) => m.id), i: Math.max(0, Math.min(list.length - 1, i || 0)), pushed: false };
+  try { history.pushState({ viewer: 1 }, ''); VW.pushed = true; } catch (e) { /* ignore */ }
+  $('#viewer').hidden = false; document.body.classList.add('viewing');
+  drawViewer();
+}
+async function drawViewer() {
+  if (!VW) return;
+  const id = VW.ids[VW.i], m = mediaMeta(id), n = VW.ids.length;
+  const url = await mediaURL(id);
+  if (!VW || VW.ids[VW.i] !== id) return;
+  $('#viewer').innerHTML = `${url ? `<img src="${url}" alt="${esc((m && m.cap) || 'Motivationsbild')}">` : '<p class="center">Bild nicht gefunden.</p>'}
+    ${m && m.cap ? `<p class="vw-cap">${esc(m.cap)}</p>` : ''}
+    ${n > 1 ? '<button class="vw-prev" data-a="vwStep" data-v="-1" aria-label="Vorheriges Bild"></button><button class="vw-next" data-a="vwStep" data-v="1" aria-label="Nächstes Bild"></button>' : ''}
+    <div class="vw-top"><span>${n > 1 ? `${VW.i + 1} / ${n}` : ''}</span><button data-a="vwClose" aria-label="Schließen">✕</button></div>`;
+}
+function vwGo(dir) { if (!VW || VW.ids.length < 2) return; VW.i = (VW.i + dir + VW.ids.length) % VW.ids.length; drawViewer(); }
+function closeViewer(fromPop) {
+  if (!VW) return;
+  const pushed = VW.pushed; VW = null;
+  const el = $('#viewer'); el.hidden = true; el.innerHTML = ''; document.body.classList.remove('viewing');
+  if (pushed && !fromPop) history.back();
+}
+window.addEventListener('popstate', () => { if (VW) closeViewer(true); }); // Android back button closes the viewer
+document.addEventListener('touchstart', (e) => { vwX = VW && e.target.closest('#viewer') ? e.touches[0].clientX : null; }, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!VW || vwX == null) return;
+  const dx = e.changedTouches[0].clientX - vwX; vwX = null;
+  if (Math.abs(dx) > 50) vwGo(dx < 0 ? 1 : -1);
+}, { passive: true });
+
+// ---------- MEDITATION WITH OWN AUDIO ----------
+// Counted is what was really played (the audio element's played ranges): pauses and skipped parts don't count.
+let AUD = null; // { id, name, el, url, date, savedAt }
+let audEditing = false;
+const audPlayed = () => { if (!AUD) return 0; const r = AUD.el.played; let s = 0; for (let i = 0; i < r.length; i++) s += r.end(i) - r.start(i); return s; };
+async function audStart(id) {
+  if (MED || AUD) return;
+  const m = auds().find((x) => x.id === id); if (!m) return;
+  const el = new Audio();
+  AUD = { id, name: m.name, el, url: null, date: today(), savedAt: 0 };
+  let b = null;
+  try { b = await mediaBlob(id); } catch (e) { b = null; }
+  if (!AUD || AUD.el !== el) return;
+  if (!b) { AUD = null; toast('Audio nicht gefunden'); render(); return; }
+  AUD.url = URL.createObjectURL(b);
+  el.addEventListener('timeupdate', audTick);
+  el.addEventListener('play', audUI);
+  el.addEventListener('pause', () => { audUI(); audPersist(); });
+  el.addEventListener('ended', () => audFinish(true));
+  el.addEventListener('error', () => { if (AUD && AUD.el === el) { toast('Abspielen nicht möglich'); audFinish(false); } });
+  el.src = AUD.url;
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: m.name, artist: 'Meditation' });
+      navigator.mediaSession.setActionHandler('play', () => { if (AUD) AUD.el.play().catch(() => {}); });
+      navigator.mediaSession.setActionHandler('pause', () => { if (AUD) AUD.el.pause(); });
+    } catch (e) { /* ignore */ }
+  }
+  if (S.settings.medSrc !== 'audio') { S.settings.medSrc = 'audio'; save(); }
+  render();
+  el.play().catch(() => audUI()); // if the phone blocks it, the play button is there
+}
+function audTick() {
+  if (!AUD) return;
+  if (audPlayed() - AUD.savedAt >= 15) audPersist();
+  audUI();
+}
+function audUI() {
+  if (!AUD) return;
+  const el = AUD.el, d = Number.isFinite(el.duration) ? el.duration : 0, t = el.currentTime || 0;
+  const tt = $('#audt'); if (!tt) return;
+  tt.textContent = d ? mmss(Math.max(0, Math.ceil(d - t))) : mmss(t);
+  const fg = $('#audfg'); if (fg) fg.setAttribute('stroke-dashoffset', String(d ? 289 * Math.min(1, t / d) : 0));
+  const pl = $('#audpl'); if (pl) pl.textContent = `Gehört: ${mmss(audPlayed())}`;
+  const p = $('#audp'); if (p) p.textContent = el.paused ? 'Weiter' : 'Pause';
+}
+// a reload or a closed app keeps what was already heard
+function audPersist() { if (!AUD || !S) return; AUD.savedAt = audPlayed(); S.audRun = { name: AUD.name, played: Math.round(AUD.savedAt), date: AUD.date }; saveSoon(); }
+function audFinish(complete) {
+  if (!AUD) return;
+  const a = AUD, sec = audPlayed();
+  AUD = null;
+  try { a.el.pause(); } catch (e) { /* ignore */ }
+  setTimeout(() => URL.revokeObjectURL(a.url), 1000);
+  if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = null; } catch (e) { /* ignore */ } }
+  if (!S) return;
+  S.audRun = null;
+  const min = Math.round(sec / 60);
+  if (min >= 1) { S.meditations.push({ date: a.date, min, mode: 'audio', title: a.name, ts: Date.now() }); medDoneInfo = min; buzz([200, 100, 200]); }
+  else if (!complete) toast('Unter einer Minute, nicht gezählt');
+  save(); render();
+}
+function audRecover() {
+  const r = S && S.audRun;
+  if (!r || AUD) return;
+  const min = Math.round(r.played / 60);
+  if (min >= 1) { S.meditations.push({ date: r.date, min, mode: 'audio', title: r.name, ts: Date.now() }); toast(`Unterbrochene Meditation: ${min} Min. gespeichert`); }
+  S.audRun = null; save();
+}
+function vAudRun() {
+  return `<div class="night"><div class="night-in">
+    <p class="muted small center" style="margin:0">Eigenes Audio</p>
+    <h2 class="center" style="margin:6px 0 0">${esc(AUD.name)}</h2>
+    <div class="med-ring"><svg viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="46"/><circle class="fg" id="audfg" cx="50" cy="50" r="46" stroke-dasharray="289" stroke-dashoffset="0"/></svg>
+      <div class="mid"><div><div class="time" id="audt">0:00</div><div class="muted small" id="audpl">Gehört: 0:00</div></div></div></div>
+    <p class="muted small center" style="max-width:420px;margin:10px auto 24px">Du kannst den Bildschirm ausschalten, das Audio läuft weiter. Gezählt wird nur, was du wirklich gehört hast.</p>
+    <div class="row" style="margin-top:auto"><button class="btn ghost grow" data-a="audToggle" id="audp">Pause</button><button class="btn grow" data-a="audStop">Beenden</button></div>
+  </div></div>`;
+}
+function audPanel() {
+  const list = auds();
+  const len = (m) => (m.dur > 0 ? `${Math.max(1, Math.round(m.dur / 60))} Min.` : 'Länge unbekannt');
+  const rows = list.map((m) => (audEditing
+    ? `<li><div class="li aud-edit"><input type="text" maxlength="80" value="${esc(m.name)}" data-f="audName" data-i="${esc(m.id)}" aria-label="Name"><button class="link" data-a="audDel" data-i="${esc(m.id)}" style="color:#b33a2f">Entfernen</button></div></li>`
+    : `<li><button class="li li-btn" data-a="audPlay" data-i="${esc(m.id)}"><span class="aud-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></span><div class="grow"><b>${esc(m.name)}</b><div class="tiny">${len(m)}</div></div></button></li>`)).join('');
+  return `
+  ${list.length ? `<article class="card" style="padding:4px 14px"><ul class="list">${rows}</ul></article>`
+    : '<p class="small muted">Lade geführte Meditationen oder ruhige Musik als Audiodatei hoch (MP3, M4A …). Beim Abspielen misst die App, wie lange du wirklich zugehört hast, und zählt das als Meditation.</p>'}
+  <label class="btn ${list.length ? 'ghost' : ''} block file-btn" for="audUp">+ Audio hinzufügen</label>
+  <input type="file" id="audUp" accept="audio/*" hidden data-f="audUp">
+  ${list.length ? `<button class="link" data-a="audEdit">${audEditing ? 'Fertig' : 'Umbenennen oder entfernen'}</button>` : ''}
+  <p class="tiny">Audios bleiben nur auf diesem Handy und sind nicht im Backup.</p>`;
+}
+
+// ---------- EXTRA EXERCISES (own ones or from the plan, added for one day) ----------
+const XTYPES = {
+  kg: { label: 'Mit Gewicht', kind: 'acc', unit: 'kg', inc: 2.5 },
+  bw: { label: 'Körpergewicht', kind: 'core', unit: '', inc: 0, bw: true },
+  sec: { label: 'Auf Zeit', kind: 'carry', unit: '', inc: 0, bw: true, repUnit: 'Sek.' },
+};
+// own exercises live in S.customEx and are registered into EX (names stored escaped there, EX names are HTML)
+function regCustom(map) {
+  Object.entries(map || {}).forEach(([id, c]) => {
+    const t = XTYPES[c.type] || XTYPES.kg;
+    EX[id] = { name: esc(c.name), kind: t.kind, unit: t.unit, inc: t.inc, bw: !!t.bw, repUnit: t.repUnit, rest: 90, cues: [], video: c.name + ' Ausführung', custom: true };
+  });
+}
+function cleanCustom(m) {
+  const out = {};
+  if (isObj(m)) Object.entries(m).forEach(([id, c]) => { if (/^c_[a-z0-9]{3,24}$/.test(id) && isObj(c) && str(c.name).trim()) out[id] = { name: str(c.name).trim().slice(0, 40), type: XTYPES[c.type] ? c.type : 'kg' }; });
+  return out;
+}
+const extrasToday = () => (S.extra && S.extra.date === today() ? S.extra.ids.filter((id) => EX[id]) : []);
+let NX = { name: '', type: 'kg' };
+function exPickHTML() {
+  const inList = S.active ? S.active.exIds : dayList(dayOverride || nextDay(), phaseOf(weekNo())).concat(extrasToday());
+  const own = Object.keys(S.customEx).filter((id) => EX[id] && !inList.includes(id));
+  const plan = Object.keys(EX).filter((id) => !EX[id].custom && !inList.includes(id));
+  const chip = (id) => `<button class="chip" data-a="exAdd" data-i="${esc(id)}">${EX[id].name}</button>`;
+  return `<h3>Übung für heute dazu</h3>
+    ${own.length ? `<p class="tiny" style="margin:10px 0 6px">Deine eigenen</p><div class="chips">${own.map(chip).join('')}</div>` : ''}
+    ${plan.length ? `<p class="tiny" style="margin:14px 0 6px">Aus dem Plan</p><div class="chips">${plan.map(chip).join('')}</div>` : ''}
+    <label class="f" for="nxn">Neue Übung</label>
+    <input type="text" id="nxn" maxlength="40" placeholder="z. B. Bizeps-Curls, Liegestütze, Plank" value="${esc(NX.name)}" data-f="nxName" autocomplete="off">
+    <div class="chips" style="margin-top:8px">${Object.entries(XTYPES).map(([k, t]) => `<button class="chip ${NX.type === k ? 'on' : ''}" data-a="nxType" data-v="${k}">${t.label}</button>`).join('')}</div>
+    <div class="sheet-acts col"><button class="btn" data-a="nxAdd">Hinzufügen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+function addExtra(id) {
+  if (!EX[id]) return;
+  if (S.active) {
+    const A = S.active;
+    if (!A.exIds.includes(id)) {
+      const s = suggest(id, A.phase), t = target(id, A.phase);
+      A.exIds.push(id); A.xids = (A.xids || []).concat(id); A.notes[id] = s.note;
+      A.sets[id] = Array.from({ length: t.sets }, () => ({ kg: s.kg, reps: s.reps, done: false }));
+      toast(`Dazu genommen: Übung ${A.exIds.length}`);
+    }
+  } else {
+    if (!S.extra || S.extra.date !== today()) S.extra = { date: today(), ids: [] };
+    if (!S.extra.ids.includes(id)) S.extra.ids.push(id);
+  }
+  save(); closeSheet(); render();
+}
+function removeExtra(id) {
+  if (S.active) {
+    const A = S.active;
+    if (!(A.xids || []).includes(id) || (A.sets[id] || []).some((x) => x.done)) return;
+    A.exIds = A.exIds.filter((x) => x !== id); A.xids = A.xids.filter((x) => x !== id);
+    delete A.sets[id]; delete A.notes[id];
+    A.idx = Math.min(A.idx, A.exIds.length - 1);
+  } else if (S.extra) S.extra.ids = S.extra.ids.filter((x) => x !== id);
+  save(); render(); window.scrollTo(0, 0);
 }
 
 // ---------- ZEITSTRAHL ----------
@@ -1036,14 +1403,14 @@ function ztEvents(d) {
   });
   S.meditations.filter((x) => x.date === d).forEach((x) => {
     const en = at(x.ts, 7);
-    ev.push({ ts: en - x.min * 6e4, end: en, k: 'med', t: `Meditation · ${x.min} Min.`, s: MODES[x.mode] ? MODES[x.mode].name : '' });
+    ev.push({ ts: en - x.min * 6e4, end: en, k: 'med', t: `Meditation · ${x.min} Min.`, s: x.mode === 'audio' ? esc(x.title || 'Eigenes Audio') : MODES[x.mode] ? MODES[x.mode].name : '' });
   });
   const j = S.journal[d];
   if (jFilled(j)) {
     const same = Number.isFinite(j.updated) && dOf(j.updated) === d;
     ev.push({ ts: same ? j.updated : null, k: 'dank', t: 'Dankes-Übung', s: cut(j.person) ? `„${esc(cut(j.person))}“` : 'Eintrag im Tagebuch', d });
   }
-  S.calm.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'inne', t: 'Ruhe-Knopf', s: 'Kurz innegehalten und geatmet' }); });
+  S.calm.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'inne', t: 'Atempause', s: 'Kurz innegehalten und geatmet' }); });
   S.triggers.forEach((x) => { if (dOf(x.ts) === d) ev.push({ ts: x.ts, k: 'inne', t: 'Moment festgehalten', s: cut(x.situation) ? esc(cut(x.situation)) : 'Hingeschaut statt reagiert' }); });
   return ev.sort((a, b) => (a.ts == null) - (b.ts == null) || a.ts - b.ts || (a.o || 0) - (b.o || 0));
 }
@@ -1211,7 +1578,7 @@ function ztChart() {
 function vMehr() {
   const items = [
     ['zeit', 'Zeitstrahl', 'Tag, Monat, Jahr: wann was war'],
-    ['meditation', 'Meditation', 'Timer mit Gong · Atem, Metta, Bodyscan'],
+    ['bilder', 'Motivationsbilder', imgs().length ? `${imgs().length} ${imgs().length === 1 ? 'Bild' : 'Bilder'} · stehen auf „Heute“ oben` : 'Eigene Bilder hochladen'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
     ['schatz', 'Schatzkiste', `${gems().length} gute Momente mit Menschen`],
     ['verlauf', 'Verlauf', 'Anspannung, Kraft, Wochen'],
@@ -1233,7 +1600,7 @@ function vPlan() {
     </tbody></table>
     <p class="tiny mt">Die App wählt Phase, Übungen und Vorschläge automatisch. Schaffst du die obere Wiederholungszahl in allen Sätzen, schlägt sie beim nächsten Mal mehr Gewicht vor.</p></article>
   <article class="card"><h3>Satz-Ritual</h3><p class="small" style="margin:0">Gleicher Aufbau · zwei tiefe Atemzüge · dein Stichwort · erst dann starten. Kontrolliert ablassen (3 Sek.), bewusst mit Reserve aufhören.</p></article>
-  <article class="card"><h3>Physiologischer Seufzer</h3><p class="small" style="margin:0">Durch die Nase einatmen, oben kurz nachatmen, lang durch den Mund ausatmen. 1–3 Mal. Läuft automatisch im Pausen-Timer und hinter dem Ruhe-Button.</p></article>
+  <article class="card"><h3>Physiologischer Seufzer</h3><p class="small" style="margin:0">Durch die Nase einatmen, oben kurz nachatmen, lang durch den Mund ausatmen. 1–3 Mal. Läuft automatisch im Pausen-Timer und unter Meditation → Sofort runterkommen.</p></article>
   <article class="card"><h3>Notfallplan</h3><p class="small" style="margin:0">Stopp → Atmen → 10 Min. gehen → drei andere Erklärungen → erst dann handeln. Wildes Abreagieren am Boxsack verstärkt Wut eher.</p></article>
   <article class="card"><h3>Rahmen</h3><p class="small" style="margin:0">Vorher Hausarzt-Check. Kreatin 3–5 g täglich ohne Ladephase. 7–9 h Schlaf. Gelenkschmerz heißt Übung tauschen, nicht durchziehen.</p></article>`;
 }
@@ -1324,15 +1691,17 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 7</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 8</p>`;
 }
 
 // ---------- views registry ----------
-const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit };
+const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit, bilder: vBilder };
 const AFTER = {
   ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { const l = S.calm[S.calm.length - 1]; if (!l || Date.now() - l.ts > 120e3) { S.calm.push({ ts: Date.now(), logged: false }); save(); } AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
-  meditation: () => { if (MED) medTick(); },
+  meditation: () => { if (MED) medTick(); if (AUD) audUI(); },
+  heute: () => fillMedia(),
+  bilder: () => fillMedia(),
   zeit: () => ztChart(),
   einstellungen: () => {
     const el = $('#persist');
@@ -1402,6 +1771,29 @@ const ACT = {
   ztGo: (d) => { if (!isDay(d.i) || !ZT_MODES.some((m) => m[0] === d.v)) return; ZT.mode = d.v; ZT.d = d.i > today() ? today() : d.i; if (d.v === 'monat') { const p = ztPeriod(); ZT.d = ztPick(p.from, p.to); } render(); window.scrollTo(0, 0); },
   ztToday: () => { ZT.d = today(); render(); },
   ztJ: (d) => { if (!isDay(d.i)) return; jPending = d.i; go('tagebuch'); },
+  medSrc: (d) => { if (d.v !== 'timer' && d.v !== 'audio') return; S.settings.medSrc = d.v; audEditing = false; save(); render(); },
+  audPlay: (d) => audStart(d.i),
+  audToggle: () => { if (!AUD) return; if (AUD.el.paused) AUD.el.play().catch(() => toast('Abspielen nicht möglich')); else AUD.el.pause(); },
+  audStop: () => audFinish(false),
+  audEdit: () => { audEditing = !audEditing; render(); },
+  audDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } render(); }),
+  imgDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } motivPick = null; render(); }),
+  vwOpen: (d) => openViewer(Number(d.i) || 0),
+  vwStep: (d) => vwGo(Number(d.v) < 0 ? -1 : 1),
+  vwClose: () => closeViewer(),
+  exPick: () => { NX = { name: '', type: 'kg' }; sheet(exPickHTML()); },
+  exAdd: (d) => addExtra(d.i),
+  exRm: (d) => removeExtra(d.i),
+  nxType: (d) => { if (!XTYPES[d.v]) return; NX.type = d.v; document.querySelectorAll('[data-a=nxType]').forEach((b) => b.classList.toggle('on', b.dataset.v === d.v)); },
+  nxAdd: () => {
+    const name = NX.name.trim().slice(0, 40);
+    if (!name) { toast('Gib der Übung einen Namen'); const i = $('#nxn'); if (i) i.focus(); return; }
+    const hit = Object.entries(S.customEx).find(([, c]) => c.name.toLowerCase() === name.toLowerCase());
+    const id = hit ? hit[0] : 'c_' + uid();
+    if (!hit) { S.customEx[id] = { name, type: NX.type }; regCustom({ [id]: S.customEx[id] }); }
+    NX = { name: '', type: 'kg' };
+    addExtra(id);
+  },
   woEdit: (d) => { const w = findWo(d.w); if (w) sheet(woEditHTML(w)); },
   woEditDone: () => { closeSheet(); render(); },
   woDel: (d, el) => arm(el, 'Tippe nochmal: Training wirklich löschen?', () => {
@@ -1425,6 +1817,7 @@ const ACT = {
   medMode: (d) => { if (!MODES[d.v]) return; MEDSEL.mode = d.v; render(); },
   medDefault: () => { if (MEDSEL.min) S.settings.medMin = MEDSEL.min; if (MEDSEL.mode) S.settings.medMode = MEDSEL.mode; changed(); save(); toast('Als Standard gespeichert'); render(); },
   medStart: () => {
+    if (AUD || MED) return;
     const total = (MEDSEL.min || S.settings.medMin) * 60;
     MED = { total, end: Date.now() + total * 1000, mode: MEDSEL.mode || S.settings.medMode, paused: false, seg: 0, date: today() };
     MED.iv = setInterval(medTick, 500);
@@ -1688,6 +2081,8 @@ async function wipeAll() {
     localStorage.removeItem(KEY); localStorage.removeItem(LOCK_KEY); localStorage.removeItem(FAIL_KEY); localStorage.removeItem(PW_KEY);
     await idbDel('state'); await idbDel('undo'); await idbDel('undoAt'); await idbDel('lock'); await idbDel('devkey');
   } catch (e) { /* ignore */ }
+  audFinish(false); closeViewer();
+  await mediaWipe();
   LOCK = null; DK = null; LOCKED = false; PAD = null; hasUndo = false; undoAt = 0;
   S = normalize(null); save(); closeSheet(); toast('Gelöscht'); go('heute');
 }
@@ -1730,6 +2125,7 @@ async function enableLock(pin) {
   if (hasUndo) { try { await idbSet('undo', await encStore(await idbGet('undo'), Date.now())); } catch (e) { await dropUndo(); } } // encrypt the snapshot too
   await persistLock();
   await save();
+  try { await mediaRecrypt(true); } catch (e) { toast('Bilder konnten nicht verschlüsselt werden'); }
 }
 function afterEnable() {
   if (BIO_AVAIL) {
@@ -1747,11 +2143,14 @@ async function disableLock() {
   // the remembered backup password goes back to where it lives without the lock
   if (S._bpw) { try { localStorage.setItem(PW_KEY, S._bpw); } catch (e) { /* ignore */ } delete S._bpw; }
   await save(); // writes the state unencrypted again
+  try { await mediaRecrypt(false); } catch (e) { /* pictures stay as they are */ }
   DK = null;
 }
 async function lockNow() {
   if (!LOCK || LOCKED) return;
+  audFinish(false); closeViewer();
   await save();
+  mediaForget();
   S = null; DK = null; LOCKED = true; bioTried = false;
   REST = null; tickRest(); closeSheet();
   render();
@@ -1762,7 +2161,8 @@ async function finishUnlock(dk) {
   S = normalize(await decStore(raw));
   LOCKED = false; PAD = null;
   try { localStorage.removeItem(FAIL_KEY); } catch (e) { /* ignore */ }
-  medResume();
+  medResume(); audRecover();
+  await mediaLoad();
   render();
 }
 
@@ -1907,10 +2307,10 @@ function vLock() {
   </div></div>`;
 }
 const lockTimeoutMs = () => { const m = LOCK ? LOCK.timeout : 5; return (S && S.active ? Math.max(m, 30) : m) * 60e3; };
-const RAPID = new Set(['pk', 'pdel', 'adj', 'restAdd']); // buttons people tap quickly on purpose
+const RAPID = new Set(['pk', 'pdel', 'adj', 'restAdd', 'vwStep']); // buttons people tap quickly on purpose
 let lastTap = { k: '', t: 0 };
 document.addEventListener('click', (e) => {
-  if (e.target.closest('label[for=imp]')) dialogUntil = Date.now() + 10 * 60e3; // file picker opens
+  if (e.target.closest('label[for=imp], label.file-btn')) dialogUntil = Date.now() + 10 * 60e3; // file picker opens
   const el = e.target.closest('[data-a]');
   if (!el) return;
   const fn = ACT[el.dataset.a];
@@ -1936,6 +2336,9 @@ const FIELD = {
   time: (v, d) => { if (v) { S.settings.times[d.k] = v; changed(); save(); const a = document.querySelector(`[data-cal="${d.k}"]`); const r = REMS.find((x) => x.k === d.k); if (a && r) a.href = calUrl(r); } },
   jPick: (v) => { if (isDay(v) && v <= today() && v !== jDate) { jDate = v; jStep = 0; render(); } },
   start: (v) => { if (isDay(v)) { S.settings.start = v; changed(); save(); } },
+  imgCap: (v, d) => { const m = mediaMeta(d.i); if (m) { m.cap = v.slice(0, 140); idxSoon(); } },
+  audName: (v, d) => { const m = mediaMeta(d.i); if (m) { m.name = v.slice(0, 80) || 'Audio'; idxSoon(); } },
+  nxName: (v) => { NX.name = v; },
 };
 document.addEventListener('input', (e) => {
   const el = e.target.closest('[data-f]');
@@ -1947,12 +2350,20 @@ document.addEventListener('change', (e) => {
   if (el.dataset && el.dataset.f === 'pwShow') document.querySelectorAll('#sheet .pw').forEach((i) => { i.type = el.checked ? 'text' : 'password'; });
   if (el.dataset && el.dataset.f === 'encToggle') { S.settings.encBackup = el.checked; save(); render(); }
   if (el.dataset && el.dataset.f === 'start') render();
+  if (el.dataset && (el.dataset.f === 'imgUp' || el.dataset.f === 'audUp')) {
+    dialogUntil = 0;
+    const files = el.files ? [...el.files] : [];
+    el.value = '';
+    if (el.dataset.f === 'imgUp') addImages(files); else addAudio(files[0]);
+  }
 });
-document.addEventListener('cancel', (e) => { if (e.target && e.target.id === 'imp') dialogUntil = 0; }, true);
+document.addEventListener('cancel', (e) => { if (e.target && e.target.type === 'file') dialogUntil = 0; }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'ipw') ACT.impPw();
   if (e.key === 'Enter' && e.target.id === 'pw2') ACT.pwSet();
+  if (VW) { if (e.key === 'Escape') closeViewer(); else if (e.key === 'ArrowRight') vwGo(1); else if (e.key === 'ArrowLeft') vwGo(-1); return; }
   if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet();
+  if (e.key === 'Enter' && e.target.id === 'nxn') ACT.nxAdd();
   if (PAD && !(e.target.matches && e.target.matches('input, textarea'))) {
     if (/^[0-9]$/.test(e.key)) { e.preventDefault(); padPress(e.key); }
     else if (e.key === 'Backspace') { e.preventDefault(); ACT.pdel(); }
@@ -1963,7 +2374,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     // auto-lock after the chosen time in the background (never during a running meditation)
     const inDialog = Date.now() < dialogUntil;
-    if (LOCK && !LOCKED && hiddenAt && !MED && !inDialog && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
+    if (LOCK && !LOCKED && hiddenAt && !MED && !AUD && !inDialog && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > 5 * 60e3) motivPick = null; // a new picture when you come back later
     hiddenAt = 0;
     if (MED && !MED.paused) { keepAwake(true); medTick(); }
     if (route === 'heute' || LOCKED) render();
@@ -1983,6 +2395,7 @@ setInterval(() => {
   try { BIO_AVAIL = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { BIO_AVAIL = false; }
   await load();
   medResume();
+  if (S) { audRecover(); await mediaLoad(); }
   try {
     hasUndo = !!(await idbGet('undo')); undoAt = Number(await idbGet('undoAt')) || 0;
     if (hasUndo && !undoOpen()) await dropUndo();

@@ -425,11 +425,11 @@ function startWorkout(day, before) {
 }
 
 // ---------- router ----------
-const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment'];
+const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit'];
 const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'ruhe', tagebuch: 'tagebuch' };
 let route = 'heute', lastRoute = null;
 const ENTER = {
-  tagebuch: () => { jDate = today(); jStep = 0; },
+  tagebuch: () => { jDate = jPending && jPending <= today() ? jPending : today(); jPending = null; jStep = 0; },
   meditation: () => { if (!MED) MEDSEL = {}; },
   rueckblick: () => { rvWeek = null; rvWeek = reviewWeek(); },
 };
@@ -810,7 +810,7 @@ function vMoment() {
 
 // ---------- TAGEBUCH ----------
 const LADDER = ['Blickkontakt & Nicken', 'Ein Satz Smalltalk', 'Ein ehrliches Kompliment', 'Eine Frage stellen & zuhören', 'Zu etwas Kleinem einladen'];
-let jDate = null, jStep = 0, jShort = false;
+let jDate = null, jStep = 0, jShort = false, jPending = null;
 function jEntry() { const d = jDate || (jDate = today()); S.journal[d] = S.journal[d] || { alt: ['', '', ''] }; return S.journal[d]; }
 function vTagebuch() {
   const d = jDate || today(), isToday = d === today();
@@ -968,9 +968,249 @@ function lineChart(id, pts, fixed) {
   const ro = new ResizeObserver(draw); ro.observe(box); observers.push(ro);
 }
 
+// ---------- ZEITSTRAHL ----------
+// Lanes on one shared time axis: day = hours, month = days, year = weeks. The list below drills down.
+let ZT = null, ztIx = null; // ZT = { mode: 'tag' | 'monat' | 'jahr', d: anchor day }
+const ZT_MODES = [['tag', 'Tag'], ['monat', 'Monat'], ['jahr', 'Jahr']];
+const ZT_LANES = [['ans', 'Anspannung', 58], ['train', 'Training', 22], ['med', 'Meditation', 22], ['dank', 'Dankes-Übungen', 22], ['inne', 'Innegehalten', 22]];
+const ZT_H = ZT_LANES.reduce((a, l) => a + 16 + l[2] + 8, 0) + 18;
+const dOf = (ts) => dkey(new Date(ts));
+const avgOf = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+const cut = (s, n = 70) => { s = str(s).trim().replace(/\s+/g, ' '); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+const mStart = (d) => d.slice(0, 8) + '01';
+const mEnd = (d) => { const x = pdate(d); return dkey(new Date(x.getFullYear(), x.getMonth() + 1, 0)); };
+const yStart = (d) => d.slice(0, 4) + '-01-01';
+const yEnd = (d) => d.slice(0, 4) + '-12-31';
+const minFmt = (m) => (m >= 120 ? `${num(Math.round(m / 6) / 10)} Std.` : `${m} Min.`);
+
+// one pass over everything: per day what happened
+function ztIndex() {
+  const m = new Map();
+  const g = (d) => { let o = m.get(d); if (!o) m.set(d, (o = { lv: [], wos: 0, medMin: 0, dank: false, calm: 0, mom: 0 })); return o; };
+  S.checks.forEach((c) => g(dOf(c.ts)).lv.push(c.level));
+  S.workouts.forEach((w) => { const o = g(w.date); o.wos++; [w.before, w.after].forEach((v) => { if (v) o.lv.push(v); }); });
+  S.meditations.forEach((x) => { g(x.date).medMin += x.min; });
+  Object.entries(S.journal).forEach(([d, j]) => { if (jFilled(j)) g(d).dank = true; });
+  S.calm.forEach((c) => { g(dOf(c.ts)).calm++; });
+  S.triggers.forEach((t) => { g(dOf(t.ts)).mom++; });
+  return m;
+}
+const ztEmpty = (o) => !o || !(o.lv.length || o.wos || o.medMin || o.dank || o.calm || o.mom);
+function ztRange(from, to) {
+  const r = { lv: [], wos: 0, medMin: 0, dank: 0, calm: 0, mom: 0, days: [] };
+  for (const [d, o] of ztIx) {
+    if (d < from || d > to || ztEmpty(o)) continue;
+    r.lv.push(...o.lv); r.wos += o.wos; r.medMin += o.medMin; r.dank += o.dank ? 1 : 0; r.calm += o.calm; r.mom += o.mom; r.days.push(d);
+  }
+  r.avg = avgOf(r.lv); r.inne = r.calm + r.mom; r.days.sort();
+  return r;
+}
+function ztPeriod() {
+  const d = ZT.d;
+  if (ZT.mode === 'tag') { const y = pdate(d).getFullYear(); return { from: d, to: d, title: fmtDate(d) + (y !== new Date().getFullYear() ? ' ' + y : '') }; }
+  if (ZT.mode === 'monat') return { from: mStart(d), to: mEnd(d), title: `${MON[pdate(d).getMonth()]} ${d.slice(0, 4)}` };
+  return { from: yStart(d), to: yEnd(d), title: d.slice(0, 4) };
+}
+// anchor inside a period: today if it is in there, else the last day with entries, else the first day
+function ztPick(from, to) {
+  const t = today(); if (t >= from && t <= to) return t;
+  const r = ztRange(from, to); return r.days.length ? r.days[r.days.length - 1] : from;
+}
+function ztFirst() {
+  let f = S.settings.start || today();
+  for (const [d, o] of ztIx) if (d < f && !ztEmpty(o)) f = d;
+  return f;
+}
+
+// everything on one day, in order
+function ztEvents(d) {
+  const ev = [], base = pdate(d).getTime();
+  const at = (ts, fb) => (Number.isFinite(ts) && dOf(ts) === d ? ts : base + fb * 36e5);
+  S.checks.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'ans', v: c.level, t: `Anspannung ${c.level}`, s: c.src === 'med' ? 'nach der Meditation' : 'Check-in' }); });
+  S.workouts.filter((w) => w.date === d).forEach((w) => {
+    const st = at(w.startedAt, 18), en = Number.isFinite(w.endedAt) && w.endedAt > st ? w.endedAt : st + 45 * 6e4;
+    const sets = Object.values(w.sets || {}).reduce((a, l) => a + (l || []).filter((x) => x.done).length, 0);
+    ev.push({ ts: st, end: en, k: 'train', t: `Training · Tag ${esc(w.day)}`, s: `${Math.round((en - st) / 6e4)} Min. · ${sets} ${sets === 1 ? 'Satz' : 'Sätze'}`, w: woKey(w) });
+    if (w.before) ev.push({ ts: st, o: -1, k: 'ans', v: w.before, t: `Anspannung ${w.before}`, s: 'vor dem Training' });
+    if (w.after) ev.push({ ts: en, k: 'ans', v: w.after, t: `Anspannung ${w.after}`, s: 'nach dem Training' });
+  });
+  S.meditations.filter((x) => x.date === d).forEach((x) => {
+    const en = at(x.ts, 7);
+    ev.push({ ts: en - x.min * 6e4, end: en, k: 'med', t: `Meditation · ${x.min} Min.`, s: MODES[x.mode] ? MODES[x.mode].name : '' });
+  });
+  const j = S.journal[d];
+  if (jFilled(j)) {
+    const same = Number.isFinite(j.updated) && dOf(j.updated) === d;
+    ev.push({ ts: same ? j.updated : null, k: 'dank', t: 'Dankes-Übung', s: cut(j.person) ? `„${esc(cut(j.person))}“` : 'Eintrag im Tagebuch', d });
+  }
+  S.calm.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'inne', t: 'Ruhe-Knopf', s: 'Kurz innegehalten und geatmet' }); });
+  S.triggers.forEach((x) => { if (dOf(x.ts) === d) ev.push({ ts: x.ts, k: 'inne', t: 'Moment festgehalten', s: cut(x.situation) ? esc(cut(x.situation)) : 'Hingeschaut statt reagiert' }); });
+  return ev.sort((a, b) => (a.ts == null) - (b.ts == null) || a.ts - b.ts || (a.o || 0) - (b.o || 0));
+}
+
+function vZeit() {
+  if (!ZT) ZT = { mode: 'monat', d: today() };
+  if (ZT.d > today()) ZT.d = today();
+  ztIx = ztIndex();
+  const p = ztPeriod(), t = today();
+  const canPrev = addDays(p.from, -1) >= ztFirst(), canNext = p.to < t;
+  const isNow = t >= p.from && t <= p.to;
+  return `
+  <h1>Zeitstrahl</h1>
+  <div class="chips zt-modes">${ZT_MODES.map(([k, n]) => `<button class="chip ${ZT.mode === k ? 'on' : ''}" data-a="ztMode" data-v="${k}">${n}</button>`).join('')}</div>
+  <div class="zt-nav">
+    <button class="chip" data-a="ztNav" data-v="-1" aria-label="Zurück" ${canPrev ? '' : 'disabled'}>‹</button>
+    <b>${p.title}</b>
+    <button class="chip" data-a="ztNav" data-v="1" aria-label="Weiter" ${canNext ? '' : 'disabled'}>›</button>
+  </div>
+  <article class="card zt-card"><div class="chart zt" id="ztChart" style="height:${ZT_H}px"></div>
+    <p class="tiny" style="margin:4px 0 0">${ZT.mode === 'tag' ? 'Uhrzeit von 0 bis 24 Uhr' : ZT.mode === 'monat' ? 'Ein Streifen pro Tag · antippen für den Tag' : 'Ein Streifen pro Woche · antippen für den Monat'}</p>
+    ${isNow ? '' : `<button class="link" data-a="ztToday">Zurück zu heute</button>`}</article>
+  ${ZT.mode === 'tag' ? ztDayList(ZT.d) : ZT.mode === 'monat' ? ztMonthList(p) : ztYearList(p)}`;
+}
+
+function ztStats(r, extra) {
+  return `<div class="stats">
+    <div class="stat"><b>${r.wos}</b><span>${r.wos === 1 ? 'Training' : 'Trainings'}</span></div>
+    <div class="stat"><b>${minFmt(r.medMin)}</b><span>Meditation</span></div>
+    <div class="stat"><b>${r.dank}</b><span>${r.dank === 1 ? 'Tag' : 'Tage'} mit Dankes-Übung</span></div>
+    <div class="stat"><b>${r.avg == null ? '–' : num(Math.round(r.avg * 10) / 10)}</b><span>Ø Anspannung · ${r.inne}× innegehalten</span></div>
+  </div>${extra || ''}`;
+}
+const ZT_ICON = { ans: 'Anspannung', train: 'Training', med: 'Meditation', dank: 'Dankes-Übung', inne: 'Innegehalten' };
+function ztDayList(d) {
+  const ev = ztEvents(d);
+  if (!ev.length) return `<p class="empty">${d === today() ? 'Heute ist noch nichts eingetragen.' : 'An diesem Tag ist nichts eingetragen.'}</p>`;
+  const row = (e) => {
+    const inner = `<span class="zt-dot k-${e.k}" aria-label="${ZT_ICON[e.k]}"></span><span class="zt-time">${e.ts == null ? '·' : fmtTime(e.ts)}</span><div class="grow"><b>${e.t}</b><div class="tiny">${e.s}${e.ts == null ? ' · später eingetragen' : ''}</div></div>`;
+    if (e.k === 'train') return `<li><button class="li li-btn" data-a="woEdit" data-w="${esc(e.w)}">${inner}<span class="chev">›</span></button></li>`;
+    if (e.k === 'dank') return `<li><button class="li li-btn" data-a="ztJ" data-i="${e.d}">${inner}<span class="chev">›</span></button></li>`;
+    return `<li><div class="li">${inner}</div></li>`;
+  };
+  return `<h2>Ablauf</h2><article class="card" style="padding:4px 14px"><ul class="list zt-list">${ev.map(row).join('')}</ul></article>`;
+}
+function ztBadges(o) {
+  const b = [];
+  if (o.lv.length) b.push(`<span class="zt-b k-ans">Ø ${num(Math.round(avgOf(o.lv) * 10) / 10)}</span>`);
+  if (o.wos) b.push(`<span class="zt-b k-train">Training</span>`);
+  if (o.medMin) b.push(`<span class="zt-b k-med">${o.medMin} Min.</span>`);
+  if (o.dank) b.push(`<span class="zt-b k-dank">Dank</span>`);
+  if (o.calm + o.mom) b.push(`<span class="zt-b k-inne">${o.calm + o.mom}× innegehalten</span>`);
+  return b.join('');
+}
+function ztMonthList(p) {
+  const r = ztRange(p.from, p.to);
+  const days = r.days.slice().reverse();
+  return `<h2>Überblick</h2>${ztStats(r)}
+  ${days.length ? `<h2>Tage</h2><article class="card" style="padding:4px 14px"><ul class="list">${days.map((d) => `<li><button class="li li-btn" data-a="ztGo" data-v="tag" data-i="${d}"><div class="grow"><b>${fmtDate(d)}</b><div class="zt-badges">${ztBadges(ztIx.get(d))}</div></div><span class="chev">›</span></button></li>`).join('')}</ul></article>` : '<p class="empty">In diesem Monat ist nichts eingetragen.</p>'}`;
+}
+function ztYearList(p) {
+  const r = ztRange(p.from, p.to), y = Number(p.from.slice(0, 4)), t = today(), first = mStart(ztFirst());
+  const months = [];
+  for (let m = 11; m >= 0; m--) {
+    const f = `${y}-${pad(m + 1)}-01`; if (f > t || mEnd(f) < first) continue;
+    const mr = ztRange(f, mEnd(f));
+    const pf = dkey(new Date(y, m - 1, 1)), pr = ztRange(pf, mEnd(pf));
+    let trend = '';
+    if (mr.avg != null && pr.avg != null) { const dlt = Math.round((mr.avg - pr.avg) * 10) / 10; trend = dlt < 0 ? ` <span class="zt-good">↓ ${num(-dlt)}</span>` : dlt > 0 ? ` ↑ ${num(dlt)}` : ' ='; }
+    const bits = [`${mr.wos} ${mr.wos === 1 ? 'Training' : 'Trainings'}`, `${minFmt(mr.medMin)} Meditation`, `${mr.dank}× Dank`];
+    if (mr.inne) bits.push(`${mr.inne}× innegehalten`);
+    months.push(`<li><button class="li li-btn" data-a="ztGo" data-v="monat" data-i="${f}"><div class="grow"><b>${MON[m]}</b><div class="tiny">${bits.join(' · ')}</div><div class="tiny">Ø Anspannung ${mr.avg == null ? '–' : num(Math.round(mr.avg * 10) / 10)}${trend}</div></div><span class="chev">›</span></button></li>`);
+  }
+  return `<h2>Überblick</h2>${ztStats(r)}
+  ${months.length ? `<h2>Monate</h2><article class="card" style="padding:4px 14px"><ul class="list">${months.join('')}</ul></article><p class="tiny">Pfeil nach unten heißt: weniger angespannt als im Vormonat.</p>` : '<p class="empty">In diesem Jahr ist nichts eingetragen.</p>'}`;
+}
+
+// the lane chart, drawn at the real width
+function ztChart() {
+  const box = document.getElementById('ztChart'); if (!box) return;
+  const mode = ZT.mode, p = ztPeriod(), t = today();
+  const draw = () => {
+    const W = box.clientWidth; if (!W) return;
+    const pl = 2, pr = 2, iw = W - pl - pr;
+    const L = {}; let y = 0;
+    ZT_LANES.forEach(([k, n, h]) => { L[k] = { top: y + 16, h, n, bot: y + 16 + h }; y += 16 + h + 8; });
+    const axisY = y + 10, bottom = y;
+    const yv = (v) => L.ans.top + 4 + (1 - (v - 1) / 9) * (L.ans.h - 8);
+    const f1 = (v) => v.toFixed(1);
+    let back = '', lab = '', grid = '', marks = '', taps = '', axis = '';
+    const r = ztRange(p.from, p.to);
+    const sum = {
+      ans: r.avg == null ? '' : `Ø ${num(Math.round(r.avg * 10) / 10)}`, train: r.wos ? `${r.wos}×` : '', med: r.medMin ? minFmt(r.medMin) : '',
+      dank: mode === 'tag' ? (r.dank ? '✓' : '') : r.dank ? `${r.dank} ${r.dank === 1 ? 'Tag' : 'Tage'}` : '', inne: r.inne ? `${r.inne}×` : '',
+    };
+    ZT_LANES.forEach(([k]) => {
+      const l = L[k];
+      back += `<rect class="zt-lane" x="${pl}" y="${l.top}" width="${iw}" height="${l.h}" rx="6"/>`;
+      lab += `<text class="zl" x="${pl + 2}" y="${l.top - 4}">${l.n}</text>${sum[k] ? `<text class="zs k-${k}" x="${pl + iw - 2}" y="${l.top - 4}" text-anchor="end">${sum[k]}</text>` : ''}`;
+    });
+    const vline = (x, cls = 'gl') => `<line class="${cls}" x1="${f1(x)}" x2="${f1(x)}" y1="${L.ans.top}" y2="${bottom - 8}"/>`;
+    const ansPath = (pts) => {
+      if (!pts.length) return '';
+      const d = pts.map((q, i) => `${i ? 'L' : 'M'}${f1(q[0])} ${f1(q[1])}`).join('');
+      return `${pts.length > 1 ? `<path class="zt-ln" d="${d}"/>` : ''}${pts.map((q) => `<circle class="zt-pt" cx="${f1(q[0])}" cy="${f1(q[1])}" r="3"/>`).join('')}`;
+    };
+    if (mode === 'tag') {
+      const base = pdate(p.from).getTime();
+      const X = (ts) => pl + Math.max(0, Math.min(1, (ts - base) / 864e5)) * iw;
+      [0, 6, 12, 18, 24].forEach((h) => { const x = pl + (h / 24) * iw; grid += vline(x); axis += `<text x="${f1(x)}" y="${axisY}" text-anchor="${h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}">${h === 24 ? '24 Uhr' : h}</text>`; });
+      const ev = ztEvents(p.from);
+      marks += ansPath(ev.filter((e) => e.k === 'ans').map((e) => [X(e.ts), yv(e.v)]));
+      ev.forEach((e) => {
+        const l = L[e.k];
+        if (e.k === 'train' || e.k === 'med') {
+          const x1 = X(e.ts), x2 = Math.max(X(e.end), x1 + 5);
+          marks += `<rect class="zt-f k-${e.k}" x="${f1(x1)}" y="${l.top + 3}" width="${f1(x2 - x1)}" height="${l.h - 6}" rx="3"${e.w ? ` data-a="woEdit" data-w="${esc(e.w)}"` : ''}/>`;
+        } else if (e.k === 'dank') {
+          const x = e.ts == null ? pl + iw - 9 : X(e.ts);
+          marks += `<circle class="zt-f k-dank${e.ts == null ? ' later' : ''}" cx="${f1(x)}" cy="${l.top + l.h / 2}" r="6" data-a="ztJ" data-i="${e.d}"/>`;
+        } else if (e.k === 'inne') {
+          marks += `<circle class="zt-f k-inne" cx="${f1(X(e.ts))}" cy="${l.top + l.h / 2}" r="5"/>`;
+        }
+      });
+      if (p.from === t) grid += vline(X(Date.now()), 'zt-now');
+    } else {
+      // columns: days of the month, or weeks of the year
+      const cols = [];
+      if (mode === 'monat') for (let d = p.from; d <= p.to; d = addDays(d, 1)) cols.push({ from: d, to: d, go: 'tag', at: d });
+      else for (let w = monday(p.from); w <= p.to; w = addDays(w, 7)) { const th = addDays(w, 3); cols.push({ from: w, to: addDays(w, 6), go: 'monat', at: th < p.from ? p.from : th > p.to ? mStart(p.to) : mStart(th) }); }
+      const n = cols.length, cw = iw / n, cx = (i) => pl + (i + 0.5) * cw;
+      cols.forEach((c) => { c.r = mode === 'monat' ? ztIx.get(c.from) : ztRange(c.from, c.to); if (c.r && mode === 'monat') { c.r = Object.assign({}, c.r, { avg: avgOf(c.r.lv), dank: c.r.dank ? 1 : 0, inne: c.r.calm + c.r.mom }); } });
+      const mx = (k, min) => Math.max(min, ...cols.map((c) => (c.r ? c.r[k] : 0)));
+      const sMed = mx('medMin', mode === 'monat' ? 20 : 60), sInne = mx('inne', 3), sTr = mode === 'monat' ? 1 : mx('wos', 3);
+      const bar = (k, i, frac) => { if (!frac) return ''; const l = L[k], h = Math.max(3, Math.min(1, frac) * (l.h - 4)); return `<rect class="zt-f k-${k}" x="${f1(pl + i * cw + Math.min(1, cw * 0.15))}" y="${f1(l.bot - 2 - h)}" width="${f1(Math.max(1.5, cw - 2 * Math.min(1, cw * 0.15)))}" height="${f1(h)}" rx="${cw > 6 ? 2 : 0.5}"/>`; };
+      const pts = [];
+      cols.forEach((c, i) => {
+        if (c.from <= t && c.to >= t) back += `<rect class="zt-today" x="${f1(pl + i * cw)}" y="${L.ans.top - 2}" width="${f1(cw)}" height="${bottom - 8 - L.ans.top + 4}" rx="2"/>`;
+        if (c.from <= t) taps += `<rect class="zt-tap" x="${f1(pl + i * cw)}" y="0" width="${f1(cw)}" height="${bottom}" data-a="ztGo" data-v="${c.go}" data-i="${c.at > t ? t : c.at}"><title>${mode === 'monat' ? fmtDate(c.from) : 'Woche ab ' + fmtShort(c.from)}</title></rect>`;
+        const o = c.r; if (!o) return;
+        if (o.avg != null) pts.push([cx(i), yv(o.avg)]);
+        marks += bar('train', i, o.wos / sTr) + bar('med', i, o.medMin / sMed) + bar('inne', i, o.inne / sInne);
+        if (mode === 'monat') { if (o.dank) marks += `<circle class="zt-f k-dank" cx="${f1(cx(i))}" cy="${L.dank.top + L.dank.h / 2}" r="${f1(Math.max(1.5, Math.min(5, cw / 2 - 1)))}"/>`; }
+        else marks += bar('dank', i, o.dank / 7);
+      });
+      marks = ansPath(pts) + marks;
+      if (mode === 'monat') {
+        const last = cols.length;
+        [1, 8, 15, 22, last].forEach((dn, j, a) => { if (j === 3 && last - 22 < 4) return; const x = cx(dn - 1); grid += vline(x); axis += `<text x="${f1(x)}" y="${axisY}" text-anchor="${dn === 1 ? 'start' : dn === last ? 'end' : 'middle'}">${dn}.</text>`; });
+      } else {
+        const y0 = Number(p.from.slice(0, 4)), w0 = monday(p.from);
+        for (let m = 0; m < 12; m++) {
+          const x = pl + (diffDays(w0, `${y0}-${pad(m + 1)}-01`) / 7) * cw;
+          if (m) grid += vline(x);
+          if (m % 2 === 0 || W > 420) axis += `<text x="${f1(x + 2)}" y="${axisY}">${MON[m].slice(0, 3)}</text>`;
+        }
+      }
+    }
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${ZT_H}" role="img" aria-label="Zeitstrahl ${esc(p.title)}">${back}${grid}${lab}${marks}${taps}${axis}</svg>`;
+  };
+  const ro = new ResizeObserver(draw); ro.observe(box); observers.push(ro);
+}
+
 // ---------- MEHR / PLAN / EINSTELLUNGEN ----------
 function vMehr() {
   const items = [
+    ['zeit', 'Zeitstrahl', 'Tag, Monat, Jahr: wann was war'],
     ['meditation', 'Meditation', 'Timer mit Gong · Atem, Metta, Bodyscan'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
     ['schatz', 'Schatzkiste', `${gems().length} gute Momente mit Menschen`],
@@ -1084,15 +1324,16 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 6</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 7</p>`;
 }
 
 // ---------- views registry ----------
-const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment };
+const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit };
 const AFTER = {
   ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { const l = S.calm[S.calm.length - 1]; if (!l || Date.now() - l.ts > 120e3) { S.calm.push({ ts: Date.now(), logged: false }); save(); } AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); },
+  zeit: () => ztChart(),
   einstellungen: () => {
     const el = $('#persist');
     if (!navigator.storage || !navigator.storage.persisted) { el.textContent = 'unbekannt'; return; }
@@ -1149,6 +1390,18 @@ const ACT = {
       <div class="sheet-acts col"><button class="btn" data-a="woFix" data-v="${esc(sus[0].id)}">Korrigieren</button><button class="btn ghost" data-a="woSaveGo">Stimmt so, speichern</button></div>`);
   },
   woFix: (d) => { const A = S.active; A.finishing = false; A.idx = Math.max(0, A.exIds.indexOf(d.v)); closeSheet(); save(); render(); window.scrollTo(0, 0); },
+  ztMode: (d) => { if (!ZT_MODES.some((m) => m[0] === d.v) || ZT.mode === d.v) return; ZT.mode = d.v; if (d.v !== 'tag') { const p = ztPeriod(); ZT.d = ztPick(p.from, p.to); } render(); },
+  ztNav: (d) => {
+    const dir = Number(d.v) < 0 ? -1 : 1, x = pdate(ZT.d);
+    if (ZT.mode === 'tag') ZT.d = addDays(ZT.d, dir);
+    else if (ZT.mode === 'monat') { const f = dkey(new Date(x.getFullYear(), x.getMonth() + dir, 1)); ZT.d = ztPick(f, mEnd(f)); }
+    else { const f = (x.getFullYear() + dir) + '-01-01'; ZT.d = ztPick(f, yEnd(f)); }
+    if (ZT.d > today()) ZT.d = today();
+    render();
+  },
+  ztGo: (d) => { if (!isDay(d.i) || !ZT_MODES.some((m) => m[0] === d.v)) return; ZT.mode = d.v; ZT.d = d.i > today() ? today() : d.i; if (d.v === 'monat') { const p = ztPeriod(); ZT.d = ztPick(p.from, p.to); } render(); window.scrollTo(0, 0); },
+  ztToday: () => { ZT.d = today(); render(); },
+  ztJ: (d) => { if (!isDay(d.i)) return; jPending = d.i; go('tagebuch'); },
   woEdit: (d) => { const w = findWo(d.w); if (w) sheet(woEditHTML(w)); },
   woEditDone: () => { closeSheet(); render(); },
   woDel: (d, el) => arm(el, 'Tippe nochmal: Training wirklich löschen?', () => {

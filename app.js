@@ -39,6 +39,7 @@ const DEF = () => ({
 let S;
 const SCHEMA = 2;
 // --- type guards: everything that comes from storage or a backup file passes through these ---
+const woKey = (w) => w.id || 's' + w.startedAt;
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const isDay = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && !isNaN(pdate(s).getTime());
 const numOr = (v, d = null) => { if (v === null || v === undefined || v === '') return d; const n = Number(v); return Number.isFinite(n) ? n : d; };
@@ -129,9 +130,14 @@ function normalize(raw) {
   s.journal = cleanMap(raw.journal, cleanJournal);
   s.reviews = cleanMap(raw.reviews, cleanReview);
   s.active = cleanActive(raw.active);
+  const mr = raw.medRun;
+  s.medRun = isObj(mr) && numOr(mr.total) > 0 && numOr(mr.end) != null && MODES[mr.mode]
+    ? { total: Number(mr.total), end: Number(mr.end), mode: mr.mode, paused: !!mr.paused, left: Math.max(0, numOr(mr.left, 0)), date: isDay(mr.date) ? mr.date : today() } : null;
   const ld = numOr(raw.ladder, 1);
   s.ladder = ld >= 1 && ld <= 5 ? Math.round(ld) : 1;
   s.welcomed = !!raw.welcomed;
+  s.deleted = Array.isArray(raw.deleted) ? [...new Set(raw.deleted.map(str).filter(Boolean))] : [];
+  s.workouts = s.workouts.filter((w) => !s.deleted.includes(woKey(w)));
   if (typeof s._bpw !== 'string' || !s._bpw) delete s._bpw;
   s.v = SCHEMA;
   return s;
@@ -247,9 +253,10 @@ async function openBackup(f, pw) {
 }
 // with the lock on, the remembered backup password lives inside the encrypted state
 const savedPw = () => { if (S && S._bpw) return S._bpw; try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
+const jFilled = (j) => !!j && (J_TEXT.some((k) => str(j[k]).trim()) || (Array.isArray(j.alt) && j.alt.some((a) => str(a).trim())) || j.step != null);
 const countOf = (st) => ({
   wo: (st.workouts || []).length,
-  jr: Object.values(st.journal || {}).filter((j) => j && j.person && String(j.person).trim()).length,
+  jr: Object.values(st.journal || {}).filter(jFilled).length,
   md: (st.meditations || []).length,
 });
 const countTxt = (c) => `${c.wo} ${c.wo === 1 ? 'Training' : 'Trainings'}, ${c.jr} Tagebuch-${c.jr === 1 ? 'Eintrag' : 'Einträge'}, ${c.md} ${c.md === 1 ? 'Meditation' : 'Meditationen'}`;
@@ -260,7 +267,11 @@ function mergeState(cur, inc) {
   const fresh = cur.workouts.length + Object.keys(cur.journal).length + cur.meditations.length === 0;
   const union = (x, y, key) => { const m = new Map(); x.concat(y).forEach((it) => { const k = key(it); if (!m.has(k)) m.set(k, it); }); return [...m.values()]; };
   const ts = (k) => (p, q) => (p[k] || 0) - (q[k] || 0);
-  out.workouts = union(cur.workouts, inc.workouts, (x) => x.id || x.startedAt).sort(ts('startedAt'));
+  // deleted trainings stay deleted; an edited copy wins over the unedited one
+  out.deleted = [...new Set(cur.deleted.concat(inc.deleted))];
+  const wm = new Map();
+  cur.workouts.concat(inc.workouts).forEach((w) => { const k = woKey(w), o = wm.get(k); if (!o || (w.edited || 0) > (o.edited || 0)) wm.set(k, w); });
+  out.workouts = [...wm.values()].filter((w) => !out.deleted.includes(woKey(w))).sort(ts('startedAt'));
   out.meditations = union(cur.meditations, inc.meditations, (x) => x.ts || `${x.date}-${x.min}`).sort(ts('ts'));
   out.checks = union(cur.checks, inc.checks, (x) => x.ts).sort(ts('ts'));
   out.calm = union(cur.calm, inc.calm, (x) => x.ts).sort(ts('ts'));
@@ -354,7 +365,7 @@ const TARGETS = {
   carry: { 1: [3, 30, 40], 2: [3, 40, 50], 3: [3, 40, 60] },
 };
 const RIR = { 1: '3–4', 2: '2–3', 3: '1–2' };
-const weekNo = (d = today()) => Math.max(1, Math.floor(diffDays(S.settings.start, d) / 7) + 1);
+const weekNo = (d = today()) => Math.max(1, Math.floor(diffDays(monday(S.settings.start), monday(d)) / 7) + 1);
 const phaseOf = (w) => (w <= 4 ? 1 : w <= 12 ? 2 : 3);
 const PHASE_NAME = { 1: 'Wiedereinstieg', 2: 'Aufbau', 3: 'Kraft' };
 const dayList = (day, ph) => (day === 'A' ? [ph === 1 ? 'goblet' : 'squat', 'bench', 'row', 'rdl', 'deadbug'] : ['trapbar', 'ohp', 'latpull', 'lunge', 'farmer']);
@@ -396,7 +407,11 @@ function startWorkout(day, before) {
 // ---------- router ----------
 const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment'];
 const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'ruhe', tagebuch: 'tagebuch' };
-let route = 'heute';
+let route = 'heute', lastRoute = null;
+const ENTER = {
+  tagebuch: () => { jDate = today(); jStep = 0; },
+  rueckblick: () => { rvWeek = null; rvWeek = reviewWeek(); },
+};
 let observers = [];
 function go(r) { if (location.hash !== '#' + r) location.hash = r; else render(); }
 function render() {
@@ -409,6 +424,7 @@ function render() {
   if (!S) return; // still loading
   const h = (location.hash || '').replace('#', '');
   route = ROUTES.includes(h) ? h : 'heute';
+  if (route !== lastRoute) { if (ENTER[route]) ENTER[route](); lastRoute = route; }
   observers.forEach((o) => o.disconnect()); observers = [];
   if (route !== 'ruhe') stopBreath();
   document.body.classList.toggle('immersive', route === 'ruhe' || (route === 'meditation' && !!MED));
@@ -447,9 +463,10 @@ function vHeute() {
   const trainDone = S.workouts.some((x) => x.date === t);
   const trainDay = S.settings.trainDays.includes(dow);
   const j = S.journal[t];
-  const jDone = j && j.person && j.person.trim();
+  const jDone = jFilled(j);
   const wk = monday(t);
-  const reviewDue = (dow === 0 && !S.reviews[wk]) || (dow === 1 && S.workouts.length + S.meditations.length > 0 && !S.reviews[addDays(wk, -7)]);
+  const rvDone = (r) => !!r && ['surprise', 'wrong', 'next'].filter((k) => str(r[k]).trim()).length >= 2;
+  const reviewDue = (dow === 0 && !rvDone(S.reviews[wk])) || (dow === 1 && S.workouts.length + S.meditations.length > 0 && !rvDone(S.reviews[addDays(wk, -7)]));
   const greet = hr < 11 ? 'Guten Morgen' : hr < 18 ? 'Hallo' : 'Guten Abend';
   const lastCheck = S.checks[S.checks.length - 1];
   const todayChecks = checksIn(t, t);
@@ -457,7 +474,7 @@ function vHeute() {
   const done = [];
 
   if (!S.welcomed) {
-    cards.push(`<article class="card soft"><h3>Willkommen</h3><p class="small">Woche 1 beginnt heute. Hier siehst du jeden Tag nur das, was gerade dran ist. Richte als Erstes die Erinnerungen ein, dann meldet sich die App von selbst.</p>
+    cards.push(`<article class="card soft"><h3>Willkommen</h3><p class="small">${weekNo() === 1 ? 'Woche 1 läuft.' : `Woche ${weekNo()} läuft.`} Hier siehst du jeden Tag nur das, was gerade dran ist. Richte als Erstes die Erinnerungen ein, dann meldet sich die App von selbst.</p>
       <div class="row wrap"><a class="btn" href="#einstellungen">Erinnerungen einrichten</a><button class="link" data-a="welcomed">Später</button></div></article>`);
   }
   const oc = openCalm();
@@ -470,11 +487,12 @@ function vHeute() {
     : `<article class="card ${hr >= 12 && hr < 20 ? 'hi' : ''}"><div class="card-when">Training · Woche ${w}</div><h3>Tag ${day}: ${dayList(day, ph).map((id) => EX[id].name.split(' (')[0]).join(', ')}</h3><a class="btn ${hr >= 12 && hr < 20 ? 'light' : ''}" href="#training">Zum Training</a></article>`;
   const jCard = `<article class="card ${hr >= 18 ? 'hi' : ''}"><div class="card-when">Tagebuch</div><h3>3 Fragen, 3 Minuten</h3><p class="small muted">Ein Mensch heute · eine andere Erklärung · ein kleiner Kontakt</p><a class="btn ${hr >= 18 ? 'light' : ''}" href="#tagebuch">Schreiben</a></article>`;
 
-  if (medDone) done.push('Meditation'); else if (hr < 12) cards.push(medCard);
+  if (MED) cards.push(`<article class="card hi"><div class="card-when">Meditation läuft</div><h3>${MODES[MED.mode].name}</h3><a class="btn light" href="#meditation">Zurück zur Meditation</a></article>`);
+  else if (medDone) done.push('Meditation'); else if (hr < 12) cards.push(medCard);
   if (S.active) cards.push(trainCard);
   else if (trainDone) done.push('Training');
   else if (trainDay) cards.push(trainCard);
-  if (!medDone && hr >= 12) cards.push(medCard);
+  if (!MED && !medDone && hr >= 12) cards.push(medCard);
   if (jDone) done.push('Tagebuch'); else cards.push(jCard);
   if (reviewDue) cards.push(`<article class="card"><div class="card-when">Sonntag</div><h3>Wochenrückblick</h3><p class="small muted">Die Zahlen sind schon ausgefüllt. Du beantwortest nur 3 Fragen.</p><a class="btn" href="#rueckblick">Öffnen</a></article>`);
 
@@ -520,7 +538,7 @@ function vTraining() {
     <button class="link" data-a="swapDay" data-day="${other}">Stattdessen Tag ${other}</button>
   </article>
   <article class="card soft"><h3>Satz-Ritual</h3><p class="small" style="margin:0">Gleicher Aufbau · zwei tiefe Atemzüge · dein Stichwort · erst dann starten.</p></article>
-  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><div class="li"><div class="grow"><b>Tag ${esc(x.day)}</b> · ${fmtShort(x.date)}<div class="tiny">${Math.round((x.endedAt - x.startedAt) / 60000)} Min. · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div></div></li>`).join('')}</ul></article>` : ''}`;
+  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><button class="li li-btn" data-a="woEdit" data-w="${esc(woKey(x))}"><div class="grow"><b>Tag ${esc(x.day)}</b> · ${fmtShort(x.date)}<div class="tiny">${Math.round((x.endedAt - x.startedAt) / 60000)} Min. · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div><span class="chev">›</span></button></li>`).join('')}</ul></article><p class="tiny">Tippen zum Korrigieren oder Löschen.</p>` : ''}`;
 }
 function vWorkout() {
   const A = S.active, id = A.exIds[A.idx], ex = EX[id], t = target(id, A.phase), sets = A.sets[id];
@@ -550,6 +568,32 @@ function vWorkout() {
     <button class="btn ghost" data-a="woPrev" ${A.idx === 0 ? 'disabled' : ''}>Zurück</button>
     <button class="btn" data-a="${last ? 'woFinish' : 'woNext'}">${last ? 'Abschließen' : 'Nächste Übung'}</button>
   </div>`;
+}
+const toVal = (v) => { const n = numOr(String(v).replace(',', '.')); return n == null ? null : Math.max(0, n); };
+const findWo = (k) => S.workouts.find((w) => woKey(w) === k);
+// big jumps against last time are usually typos (e.g. values of another exercise)
+function suspicious(A) {
+  const out = [];
+  A.exIds.forEach((id) => {
+    if (EX[id].bw) return;
+    const now = A.sets[id].filter((x) => x.done).map((x) => Number(x.kg) || 0);
+    const last = lastSets(id);
+    if (!now.length || !last) return;
+    const n = Math.max(...now), l = Math.max(...last.sets.map((x) => Number(x.kg) || 0));
+    if (l > 0 && n > l * 1.3 && n - l >= 5) out.push({ id, txt: `${EX[id].name}: ${num(n)} ${EX[id].unit} (letztes Mal ${num(l)})` });
+    else if (l > 0 && n < l * 0.5) out.push({ id, txt: `${EX[id].name}: ${num(n)} ${EX[id].unit} (letztes Mal ${num(l)})` });
+  });
+  return out;
+}
+function woEditHTML(w) {
+  const k = esc(woKey(w));
+  const ex = Object.entries(w.sets).filter(([id, a]) => EX[id] && a.length);
+  return `<h3>Tag ${esc(w.day)} · ${fmtShort(w.date)}</h3><p class="tiny">Änderungen werden sofort gespeichert.</p>
+    ${ex.map(([id, a]) => `<p class="small" style="margin:12px 0 4px"><b>${EX[id].name}</b></p>${a.map((x, i) => `<div class="edit-set ${EX[id].bw ? 'one' : ''}"><span class="tiny">${i + 1}.</span>
+      ${EX[id].bw ? '' : `<label><input type="number" inputmode="decimal" step="any" min="0" value="${esc(x.kg ?? '')}" data-f="weSet" data-w="${k}" data-x="${id}" data-i="${i}" data-k="kg" aria-label="Gewicht Satz ${i + 1}"><small>${EX[id].unit}</small></label>`}
+      <label><input type="number" inputmode="numeric" min="0" value="${esc(x.reps ?? '')}" data-f="weSet" data-w="${k}" data-x="${id}" data-i="${i}" data-k="reps" aria-label="Wiederholungen Satz ${i + 1}"><small>${repUnit(id)}</small></label></div>`).join('')}`).join('')}
+    <label class="f" for="wenote">Notiz</label><textarea id="wenote" data-f="weNote" data-w="${k}">${esc(w.note)}</textarea>
+    <div class="sheet-acts col"><button class="btn" data-a="woEditDone">Fertig</button><button class="link" style="color:#b33a2f" data-a="woDel" data-w="${k}">Training löschen</button></div>`;
 }
 const noteHTML = (n) => esc(n).replace(/&lt;(\/?)b&gt;/g, '<$1b>');
 function stepper(k, i, v, unit) {
@@ -644,9 +688,21 @@ function finishMed(complete) {
   clearInterval(MED.iv);
   const min = Math.round(used / 60);
   if (complete) { bell(0.35); buzz([300, 150, 300]); }
-  if (min >= 1) { S.meditations.push({ date: today(), min, mode: MED.mode, ts: Date.now() }); save(); medDoneInfo = min; }
+  const date = MED.date || today(), mode = MED.mode;
   MED = null; keepAwake(false);
+  if (!S) return;
+  if (min >= 1) { S.meditations.push({ date, min, mode, ts: Date.now() }); medDoneInfo = min; }
+  S.medRun = null; save();
   render();
+}
+// keep a running meditation across a reload or an app restart
+function medPersist() { if (S && MED) { S.medRun = { total: MED.total, end: MED.end, mode: MED.mode, paused: MED.paused, left: MED.left || 0, date: MED.date }; save(); } }
+function medResume() {
+  const r = S && S.medRun;
+  if (MED || !r) return;
+  MED = { total: r.total, end: r.end, mode: r.mode, paused: r.paused, left: r.left, seg: 0, date: r.date };
+  MED.iv = setInterval(medTick, 500);
+  if (!MED.paused && MED.end > Date.now()) keepAwake(true);
 }
 
 // ---------- RUHE ----------
@@ -712,7 +768,7 @@ function vMoment() {
 // ---------- TAGEBUCH ----------
 const LADDER = ['Blickkontakt & Nicken', 'Ein Satz Smalltalk', 'Ein ehrliches Kompliment', 'Eine Frage stellen & zuhören', 'Zu etwas Kleinem einladen'];
 let jDate = null, jStep = 0, jShort = false;
-function jEntry() { const d = jDate || today(); S.journal[d] = S.journal[d] || { alt: ['', '', ''] }; return S.journal[d]; }
+function jEntry() { const d = jDate || (jDate = today()); S.journal[d] = S.journal[d] || { alt: ['', '', ''] }; return S.journal[d]; }
 function vTagebuch() {
   const d = jDate || today(), isToday = d === today();
   const steps = jShort ? 1 : 3;
@@ -747,7 +803,9 @@ function vTagebuch() {
 }
 
 // ---------- RÜCKBLICK ----------
+let rvWeek = null; // fixed when the review screen opens
 function reviewWeek() {
+  if (rvWeek) return rvWeek;
   const t = today(), wk = monday(t), prev = addDays(wk, -7);
   if (new Date().getDay() === 1 && !S.reviews[prev]) return prev;
   return wk;
@@ -757,7 +815,7 @@ function weekStats(wk) {
   const inW = (d) => d >= wk && d <= end;
   const wos = S.workouts.filter((x) => inW(x.date));
   const meds = S.meditations.filter((m) => inW(m.date));
-  const jd = Object.entries(S.journal).filter(([d, j]) => inW(d) && j.person && j.person.trim()).length;
+  const jd = Object.entries(S.journal).filter(([d, j]) => inW(d) && jFilled(j)).length;
   const lv = checksIn(wk, end).map((c) => c.level).concat(wos.flatMap((x) => [x.before, x.after]).filter(Boolean));
   return {
     wos: wos.length, medMin: meds.reduce((a, m) => a + m.min, 0), medDays: new Set(meds.map((m) => m.date)).size, jd,
@@ -773,7 +831,7 @@ function vRueckblick() {
   <h1>Wochenrückblick</h1>
   <div class="stats">
     <div class="stat"><b>${st.wos} / ${S.settings.trainDays.length}</b><span>Trainings</span></div>
-    <div class="stat"><b>${st.medMin} Min.</b><span>Meditation an ${st.medDays} Tagen</span></div>
+    <div class="stat"><b>${st.medMin} Min.</b><span>Meditation an ${st.medDays} ${st.medDays === 1 ? 'Tag' : 'Tagen'}</span></div>
     <div class="stat"><b>${st.jd} / 7</b><span>Tagebuch-Tage</span></div>
     <div class="stat"><b>${st.avg == null ? '–' : num(Math.round(st.avg * 10) / 10)}</b><span>Ø Anspannung · ${st.calm}× Ruhe-Button</span></div>
   </div>
@@ -927,7 +985,7 @@ function vEinstellungen() {
   <article class="card">
     <label class="f" style="margin-top:0">Trainingstage</label>
     <div class="chips days">${[1, 2, 3, 4, 5, 6, 0].map((x) => `<button class="chip ${st.trainDays.includes(x) ? 'on' : ''}" data-a="tday" data-v="${x}">${WD[x]}</button>`).join('')}</div>
-    <label class="f" for="stdate">Beginn von Woche 1 <small>Bestimmt Woche und Phase. Aktuell: Woche ${weekNo()}.</small></label>
+    <label class="f" for="stdate">Beginn von Woche 1 <small>Bestimmt Woche und Phase. Wochen laufen von Montag bis Sonntag. Aktuell: Woche ${weekNo()}.</small></label>
     <input type="date" id="stdate" value="${esc(st.start)}" data-f="start">
   </article>
   <h2>App-Sperre</h2>
@@ -976,7 +1034,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 4</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 5</p>`;
 }
 
 // ---------- views registry ----------
@@ -1034,6 +1092,22 @@ const ACT = {
   woBack: () => { S.active.finishing = false; save(); render(); },
   post: (d) => { S.active.after = Number(d.v); save(); render(); },
   woSave: () => {
+    const sus = suspicious(S.active);
+    if (!sus.length) return ACT.woSaveGo();
+    sheet(`<h3>Stimmt das?</h3><p class="small">Das weicht stark vom letzten Mal ab, vielleicht ein Tippfehler:</p>
+      <ul class="small">${sus.map((x) => `<li>${esc(x.txt)}</li>`).join('')}</ul>
+      <div class="sheet-acts col"><button class="btn" data-a="woFix" data-v="${esc(sus[0].id)}">Korrigieren</button><button class="btn ghost" data-a="woSaveGo">Stimmt so, speichern</button></div>`);
+  },
+  woFix: (d) => { const A = S.active; A.finishing = false; A.idx = Math.max(0, A.exIds.indexOf(d.v)); closeSheet(); save(); render(); window.scrollTo(0, 0); },
+  woEdit: (d) => { const w = findWo(d.w); if (w) sheet(woEditHTML(w)); },
+  woEditDone: () => { closeSheet(); render(); },
+  woDel: (d, el) => arm(el, 'Tippe nochmal: Training wirklich löschen?', () => {
+    S.workouts = S.workouts.filter((w) => woKey(w) !== d.w);
+    S.deleted.push(d.w); save(); closeSheet(); toast('Training gelöscht'); render();
+  }),
+  woSaveGo: () => {
+    if (!S.active) { closeSheet(); return; }
+    closeSheet();
     const A = S.active; const sets = {};
     A.exIds.forEach((id) => { sets[id] = A.sets[id]; });
     const w = { id: A.id, date: A.date, day: A.day, week: A.week, phase: A.phase, sets, before: A.before ?? null, after: A.after ?? null, note: A.note || '', startedAt: A.startedAt, endedAt: Date.now() };
@@ -1048,14 +1122,16 @@ const ACT = {
   medMode: (d) => { if (!MODES[d.v]) return; S.settings.medMode = d.v; changed(); save(); render(); },
   medStart: () => {
     const total = S.settings.medMin * 60;
-    MED = { total, end: Date.now() + total * 1000, mode: S.settings.medMode, paused: false, seg: 0 };
+    MED = { total, end: Date.now() + total * 1000, mode: S.settings.medMode, paused: false, seg: 0, date: today() };
     MED.iv = setInterval(medTick, 500);
+    medPersist();
     medDoneInfo = null; bell(0.3); keepAwake(true); render();
   },
   medPause: () => {
     if (!MED) return;
     if (MED.paused) { MED.end = Date.now() + MED.left * 1000; MED.paused = false; keepAwake(true); }
     else { MED.left = Math.max(0, (MED.end - Date.now()) / 1000); MED.paused = true; }
+    medPersist();
     $('#medp').textContent = MED.paused ? 'Weiter' : 'Pause';
   },
   medStop: (d, el) => arm(el, 'Wirklich beenden?', () => finishMed(false)),
@@ -1069,7 +1145,7 @@ const ACT = {
     const c = openCalm(); if (c) c.logged = true;
     TR = null; save(); toast('Festgehalten'); go('heute');
   },
-  jDate: (d) => { jDate = Number(d.v) === 0 ? null : addDays(today(), -1); jStep = 0; render(); },
+  jDate: (d) => { jDate = Number(d.v) === 0 ? today() : addDays(today(), -1); jStep = 0; render(); },
   jShort: () => { jShort = !jShort; jStep = 0; render(); },
   jPrev: () => { jStep = Math.max(0, jStep - 1); render(); window.scrollTo(0, 0); },
   jNext: () => { jStep++; save(); render(); window.scrollTo(0, 0); },
@@ -1134,6 +1210,7 @@ const ACT = {
     const n = normalize(IMP.state);
     n.settings.encBackup = S.settings.encBackup; // device settings stay
     if (S._bpw) n._bpw = S._bpw;
+    n.medRun = null; // a meditation running on the old phone does not continue here
     applyImport(n, 'Ersetzt');
   }),
   undoImport: async () => {
@@ -1377,6 +1454,7 @@ async function finishUnlock(dk) {
   S = normalize(await decStore(raw));
   LOCKED = false; PAD = null;
   try { localStorage.removeItem(FAIL_KEY); } catch (e) { /* ignore */ }
+  medResume();
   render();
 }
 
@@ -1538,7 +1616,9 @@ document.addEventListener('click', (e) => {
 
 // ---------- inputs ----------
 const FIELD = {
-  setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = v === '' ? null : Number(String(v).replace(',', '.')); saveSoon(); },
+  setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = toVal(v); saveSoon(); },
+  weSet: (v, d) => { const w = findWo(d.w); if (!w || !w.sets[d.x] || !w.sets[d.x][Number(d.i)]) return; w.sets[d.x][Number(d.i)][d.k] = toVal(v); w.edited = Date.now(); saveSoon(); },
+  weNote: (v, d) => { const w = findWo(d.w); if (!w) return; w.note = v; w.edited = Date.now(); saveSoon(); },
   woNote: (v) => { S.active.note = v; saveSoon(); },
   tr: (v, d) => { TR[d.k] = v; },
   j: (v, d) => { const j = jEntry(); j[d.k] = v; touch(j, d.k); saveSoon(); },
@@ -1580,10 +1660,19 @@ document.addEventListener('visibilitychange', () => {
   } else { hiddenAt = Date.now(); save(); }
 });
 
+// a new day while the app stays open: refresh the screens that depend on the date
+let dayNow = today();
+setInterval(() => {
+  if (today() === dayNow || !S) return;
+  dayNow = today();
+  if (route === 'heute' || route === 'training' || route === 'meditation') render();
+}, 30e3);
+
 // ---------- boot ----------
 (async () => {
   try { BIO_AVAIL = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { BIO_AVAIL = false; }
   await load();
+  medResume();
   try {
     hasUndo = !!(await idbGet('undo')); undoAt = Number(await idbGet('undoAt')) || 0;
     if (hasUndo && !undoOpen()) await dropUndo();

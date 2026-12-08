@@ -138,6 +138,12 @@ textarea:focus, input:focus { outline: none; border-color: var(--accent); }
   padding: 14px 2px; text-decoration: none; color: inherit; min-height: 56px;
 }
 .list .chev { margin-left: auto; color: var(--muted); }
+.list .li-btn { width: 100%; background: none; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.edit-set { display: grid; grid-template-columns: 22px 1fr 1fr; gap: 8px; align-items: center; margin: 4px 0; }
+.edit-set.one { grid-template-columns: 22px 1fr; }
+.edit-set label { display: flex; align-items: center; gap: 6px; }
+.edit-set input { padding: 8px 10px; }
+.edit-set small { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .done-list { list-style: none; padding: 0; margin: 4px 0 0; color: var(--muted); }
 .done-list li { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
 .done-list svg { width: 18px; height: 18px; stroke: var(--ok); fill: none; stroke-width: 2.5; }

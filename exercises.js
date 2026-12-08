@@ -112,6 +112,114 @@
           k2: [45, 71], a2: [39, 92], props: [{ t: 'db', at: [51, 54] }] },
       ],
     },
+    deadlift: {
+      name: 'Kreuzheben (Langhantel)', kind: 'main', unit: 'kg', inc: 5, rest: 180, thumb: 0,
+      cues: ['Stange über der Fußmitte, Schienbeine fast an der Stange', 'Rücken gerade, Bauch fest, Stange eng am Körper hochziehen, oben Hüfte strecken'],
+      video: 'Kreuzheben Langhantel Ausführung',
+      poses: [
+        { h: [69, 51], n: [62, 56], e: [62, 70], w: [62, 83], p: [38, 70], k: [58, 76], a: [50, 92], props: [{ t: 'plate', at: [62, 85] }] },
+        pose({ e: [51, 35], w: [51, 50], props: [{ t: 'plate', at: [51, 52] }] }),
+      ],
+    },
+    pullup: {
+      name: 'Klimmzug', kind: 'acc', unit: '', bw: true, inc: 0, rest: 120,
+      cues: ['Schulterbreit greifen, Schultern zuerst nach unten ziehen', 'Brust zur Stange, kontrolliert ganz ablassen. Zu schwer: mit Band oder Latzug'],
+      video: 'Klimmzug richtig Ausführung',
+      poses: [
+        { h: [51, 16], n: [50, 24], e: [49, 10], w: [50, -4], p: [50, 52], k: [54, 72], a: [47, 88], foot: [53, 90], props: [{ t: 'bar', at: [50, -4] }] },
+        { h: [53, 2], n: [50, 10], e: [40, 13], w: [50, -4], p: [49, 38], k: [56, 58], a: [50, 76], foot: [56, 78], props: [{ t: 'bar', at: [50, -4] }] },
+      ],
+    },
+    inclinedb: {
+      name: 'Schrägbankdrücken (Kurzhantel)', kind: 'acc', unit: 'kg/Hand', inc: 2, rest: 120,
+      cues: ['Bank auf 30–45 Grad, Schulterblätter zusammen', 'Hanteln seitlich der Brust absenken, über der Schulter zusammendrücken'],
+      video: 'Schrägbankdrücken Kurzhantel Ausführung',
+      poses: [
+        { h: [24, 50], n: [30, 56], e: [20, 66], w: [26, 54], p: [56, 72], k: [72, 70], a: [80, 92], props: [{ t: 'line', from: [16, 50], to: [54, 76], thick: true }, { t: 'box', x: 50, y: 74, w: 14, h: 4 }, { t: 'line', from: [57, 78], to: [57, 92], thick: true }, { t: 'db', at: [26, 52] }] },
+        { h: [24, 50], n: [30, 56], e: [38, 43], w: [46, 30], p: [56, 72], k: [72, 70], a: [80, 92], props: [{ t: 'line', from: [16, 50], to: [54, 76], thick: true }, { t: 'box', x: 50, y: 74, w: 14, h: 4 }, { t: 'line', from: [57, 78], to: [57, 92], thick: true }, { t: 'db', at: [46, 28] }] },
+      ],
+    },
+    legpress: {
+      name: 'Beinpresse', kind: 'acc', unit: 'kg', inc: 5, rest: 120,
+      cues: ['Rücken und Po fest im Polster, Füße schulterbreit auf der Platte', 'Tief runter, ohne dass der Po abhebt, Knie nie ganz durchstrecken'],
+      video: 'Beinpresse Ausführung',
+      poses: [
+        { h: [22, 52], n: [28, 58], e: [36, 70], w: [44, 76], p: [44, 80], k: [56, 58], a: [72, 66], foot: [74, 58], props: [{ t: 'line', from: [14, 48], to: [40, 88], thick: true }, { t: 'line', from: [70, 48], to: [82, 68], thick: true }] },
+        { h: [22, 52], n: [28, 58], e: [36, 70], w: [44, 76], p: [44, 80], k: [64, 64], a: [84, 52], foot: [86, 44], props: [{ t: 'line', from: [14, 48], to: [40, 88], thick: true }, { t: 'line', from: [82, 34], to: [94, 54], thick: true }] },
+      ],
+    },
+    hipthrust: {
+      name: 'Hip Thrust', kind: 'acc', unit: 'kg', inc: 5, rest: 120,
+      cues: ['Schulterblätter auf der Bank, Stange gepolstert auf der Hüfte', 'Mit den Fersen drücken, oben Po fest anspannen, Kinn leicht zur Brust'],
+      video: 'Hip Thrust Langhantel Ausführung',
+      poses: [
+        { h: [22, 57], n: [28, 62], e: [36, 70], w: [44, 76], p: [46, 84], k: [64, 70], a: [66, 92], props: [{ t: 'box', x: 8, y: 64, w: 22, h: 28 }, { t: 'plate', at: [46, 78] }] },
+        { h: [22, 57], n: [28, 62], e: [38, 62], w: [48, 58], p: [50, 62], k: [66, 66], a: [68, 92], props: [{ t: 'box', x: 8, y: 64, w: 22, h: 28 }, { t: 'plate', at: [50, 56] }] },
+      ],
+    },
+    facepull: {
+      name: 'Face Pulls', kind: 'acc', unit: 'kg', inc: 2.5, rest: 60,
+      cues: ['Seil auf Kopfhöhe, leicht zurücklehnen', 'Seil zum Gesicht ziehen, Ellbogen hoch und weit auseinander'],
+      video: 'Face Pulls Kabel Ausführung',
+      poses: [
+        pose({ e: [64, 22], w: [78, 20], props: [{ t: 'line', from: [78, 20], to: [100, 18], back: true }, { t: 'db', at: [78, 20], r: 2.6 }] }),
+        pose({ e: [42, 17], w: [58, 12], props: [{ t: 'line', from: [58, 12], to: [100, 18], back: true }, { t: 'db', at: [58, 12], r: 2.6 }] }),
+      ],
+    },
+    curl: {
+      name: 'Bizeps-Curls', kind: 'acc', unit: 'kg/Hand', inc: 1, rest: 60,
+      cues: ['Ellbogen bleiben am Körper', 'Hantel hochbeugen ohne Schwung, langsam ablassen'],
+      video: 'Bizeps Curls Kurzhantel Ausführung',
+      poses: [
+        pose({ e: [50, 35], w: [51, 50], props: [{ t: 'db', at: [51, 52] }] }),
+        pose({ e: [50, 35], w: [62, 24], props: [{ t: 'db', at: [63, 22] }] }),
+      ],
+    },
+    triceps: {
+      name: 'Trizepsdrücken (Kabel)', kind: 'acc', unit: 'kg', inc: 2.5, rest: 60,
+      cues: ['Ellbogen fest an der Seite', 'Griff nach unten drücken bis die Arme gestreckt sind, langsam zurück'],
+      video: 'Trizepsdrücken am Kabel Ausführung',
+      poses: [
+        pose({ e: [54, 34], w: [63, 25], props: [{ t: 'line', from: [63, 25], to: [66, -20], back: true }, { t: 'bar', at: [63, 25] }] }),
+        pose({ e: [54, 34], w: [58, 49], props: [{ t: 'line', from: [58, 49], to: [66, -20], back: true }, { t: 'bar', at: [58, 49] }] }),
+      ],
+    },
+    lateral: {
+      name: 'Seitheben', kind: 'acc', unit: 'kg/Hand', inc: 1, rest: 60,
+      cues: ['Leicht gebeugte Arme, Schultern tief', 'Hanteln seitlich bis Schulterhöhe heben, langsam senken'],
+      video: 'Seitheben Kurzhantel Ausführung',
+      poses: [
+        pose({ e: [52, 34], w: [54, 48], props: [{ t: 'db', at: [54, 50] }] }),
+        pose({ e: [62, 24], w: [75, 22], props: [{ t: 'db', at: [77, 22] }] }),
+      ],
+    },
+    calf: {
+      name: 'Wadenheben', kind: 'acc', unit: 'kg', inc: 5, rest: 60,
+      cues: ['Fußballen auf einer Kante, Fersen frei', 'Ganz hoch auf die Zehen, oben kurz halten, tief absenken'],
+      video: 'Wadenheben stehend Ausführung',
+      poses: [
+        pose({ props: [{ t: 'box', x: 50, y: 92, w: 18, h: 2.5 }] }),
+        { h: [52, 6], n: [50, 14], e: [51, 29], w: [53, 43], p: [50, 42], k: [50, 64], a: [50, 85], foot: [58, 92], props: [{ t: 'box', x: 50, y: 92, w: 18, h: 2.5 }] },
+      ],
+    },
+    legcurl: {
+      name: 'Beinbeuger (Maschine)', kind: 'acc', unit: 'kg', inc: 2.5, rest: 60,
+      cues: ['Bauch aufs Polster, Hüfte bleibt unten', 'Fersen zum Po ziehen, langsam strecken'],
+      video: 'Beinbeuger liegend Ausführung',
+      poses: [
+        { h: [12, 62], n: [20, 67], e: [22, 80], w: [30, 80], p: [48, 67], k: [70, 67], a: [90, 67], foot: [92, 61], props: [{ t: 'box', x: 8, y: 71, w: 72, h: 4 }, { t: 'line', from: [20, 75], to: [20, 92], thick: true }, { t: 'line', from: [70, 75], to: [70, 92], thick: true }, { t: 'db', at: [90, 64], r: 3 }] },
+        { h: [12, 62], n: [20, 67], e: [22, 80], w: [30, 80], p: [48, 67], k: [70, 67], a: [80, 47], foot: [86, 45], props: [{ t: 'box', x: 8, y: 71, w: 72, h: 4 }, { t: 'line', from: [20, 75], to: [20, 92], thick: true }, { t: 'line', from: [70, 75], to: [70, 92], thick: true }, { t: 'db', at: [82, 50], r: 3 }] },
+      ],
+    },
+    plank: {
+      name: 'Unterarmstütz (Plank)', kind: 'carry', unit: '', bw: true, inc: 0, rest: 60, repUnit: 'Sek.',
+      cues: ['Ellbogen unter den Schultern, Körper eine Linie', 'Po und Bauch fest, ruhig weiteratmen'],
+      video: 'Plank Unterarmstütz richtig',
+      poses: [
+        { h: [18, 72], n: [26, 77], e: [26, 92], w: [40, 92], p: [56, 81], k: [76, 85], a: [94, 89], foot: [96, 93] },
+        { h: [18, 72], n: [26, 77], e: [26, 92], w: [40, 92], p: [56, 81], k: [76, 85], a: [94, 89], foot: [96, 93] },
+      ],
+    },
   };
 
   const ln = (a, b, w, cls = 'lb') => `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke-width="${w}"/>`;

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e6b73" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1214" media="(prefers-color-scheme: dark)">
+<title>Stärke &amp; Verbindung</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main id="view" aria-live="polite"><p class="boot">Lädt …</p></main>
+
+<div id="rest" class="rest" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<nav class="tabs" aria-label="Hauptnavigation">
+  <a href="#heute" data-tab="heute"><svg viewBox="0 0 24 24"><path d="M4 11.5 12 4.5l8 7V20h-5.5v-5.5h-5V20H4z"/></svg><span>Heute</span></a>
+  <a href="#training" data-tab="training"><svg viewBox="0 0 24 24"><path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/></svg><span>Training</span></a>
+  <a href="#ruhe" data-tab="ruhe" class="tab-calm"><span class="calm-dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/></svg></span><span>Ruhe</span></a>
+  <a href="#tagebuch" data-tab="tagebuch"><svg viewBox="0 0 24 24"><path d="M5 19.5h4L19.5 9 15 4.5 4.5 15v4.5z"/></svg><span>Tagebuch</span></a>
+  <a href="#mehr" data-tab="mehr"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Mehr</span></a>
+</nav>
+
+<script src="exercises.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

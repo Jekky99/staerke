@@ -1,0 +1,171 @@
+'use strict';
+// Exercise library: names, cues and simple side-view pictograms (start -> end).
+// Figures face right. Coordinates live in a 100-wide box, floor at y=92.
+(() => {
+  const STAND = { h: [52, 12], n: [50, 20], e: [51, 35], w: [53, 49], p: [50, 48], k: [50, 70], a: [50, 92] };
+  const pose = (o) => Object.assign({}, STAND, o);
+
+  const EX = {
+    goblet: {
+      name: 'Goblet-Kniebeuge', kind: 'main', unit: 'kg', inc: 2, rest: 120,
+      cues: ['Gewicht vor der Brust, Ellbogen nach unten', 'Tief sitzen, Brust bleibt oben, Knie folgen den Zehen'],
+      video: 'Goblet Squat Ausführung',
+      poses: [
+        pose({ e: [53, 34], w: [59, 25], props: [{ t: 'kb', at: [62, 28] }] }),
+        { h: [61, 44], n: [57, 52], e: [61, 66], w: [64, 56], p: [42, 78], k: [62, 73], a: [50, 92], props: [{ t: 'kb', at: [67, 58] }] },
+      ],
+    },
+    squat: {
+      name: 'Kniebeuge (Langhantel)', kind: 'main', unit: 'kg', inc: 5, rest: 150,
+      cues: ['Stange auf dem oberen Rücken, Bauch fest', 'Hüfte nach hinten-unten, Knie nach außen, Fersen bleiben unten'],
+      video: 'Kniebeuge Langhantel Ausführung',
+      poses: [
+        pose({ e: [40, 31], w: [44, 23], props: [{ t: 'plate', at: [43, 24], back: true }] }),
+        { h: [61, 44], n: [57, 52], e: [47, 60], w: [51, 54], p: [42, 78], k: [62, 73], a: [50, 92], props: [{ t: 'plate', at: [51, 55], back: true }] },
+      ],
+    },
+    bench: {
+      name: 'Bankdrücken', kind: 'main', unit: 'kg', inc: 2.5, rest: 150,
+      cues: ['Schulterblätter zusammen, Füße fest am Boden', 'Stange kontrolliert zur unteren Brust, dann hochdrücken'],
+      video: 'Bankdrücken Ausführung',
+      poses: [
+        { h: [20, 62], n: [29, 66], e: [30, 51], w: [31, 36], p: [58, 66], k: [75, 64], a: [82, 90], props: [{ t: 'bench', x1: 16, x2: 70, y: 70 }, { t: 'plate', at: [31, 35] }] },
+        { h: [20, 62], n: [29, 66], e: [24, 77], w: [33, 59], p: [58, 66], k: [75, 64], a: [82, 90], props: [{ t: 'bench', x1: 16, x2: 70, y: 70 }, { t: 'plate', at: [34, 57] }] },
+      ],
+    },
+    row: {
+      name: 'Rudern am Kabel', kind: 'acc', unit: 'kg', inc: 2.5, rest: 90,
+      cues: ['Aufrecht sitzen, Brust raus', 'Griff zum Bauch ziehen, Schulterblätter zusammen, langsam zurück'],
+      video: 'Rudern am Kabel sitzend Ausführung',
+      poses: [
+        { h: [42, 39], n: [40, 47], e: [54, 53], w: [68, 58], p: [40, 77], k: [58, 70], a: [75, 79], foot: [77, 72],
+          props: [{ t: 'box', x: 28, y: 80, w: 20, h: 12 }, { t: 'line', from: [68, 58], to: [96, 74], back: true }, { t: 'line', from: [80, 68], to: [80, 92], thick: true }, { t: 'db', at: [68, 58], r: 2.6 }] },
+        { h: [42, 39], n: [40, 47], e: [32, 59], w: [46, 62], p: [40, 77], k: [58, 70], a: [75, 79], foot: [77, 72],
+          props: [{ t: 'box', x: 28, y: 80, w: 20, h: 12 }, { t: 'line', from: [46, 62], to: [96, 74], back: true }, { t: 'line', from: [80, 68], to: [80, 92], thick: true }, { t: 'db', at: [46, 62], r: 2.6 }] },
+      ],
+    },
+    rdl: {
+      name: 'Rumänisches Kreuzheben', kind: 'acc', unit: 'kg', inc: 2.5, rest: 120,
+      cues: ['Knie leicht gebeugt und fest, Rücken gerade', 'Hüfte nach hinten schieben, Stange gleitet am Bein bis knapp unters Knie'],
+      video: 'Rumänisches Kreuzheben Ausführung',
+      poses: [
+        pose({ e: [51, 35], w: [52, 50], props: [{ t: 'plate', at: [53, 52] }] }),
+        { h: [75, 37], n: [68, 42], e: [68, 57], w: [67, 71], p: [40, 52], k: [54, 71], a: [50, 92], props: [{ t: 'plate', at: [66, 74] }] },
+      ],
+    },
+    deadbug: {
+      name: 'Dead Bug', kind: 'core', unit: '', bw: true, inc: 0, rest: 60, repUnit: 'Wdh./Seite',
+      cues: ['Rücken bleibt flach am Boden', 'Gegengleich Arm und Bein langsam strecken, ausatmen'],
+      video: 'Dead Bug Übung Ausführung',
+      poses: [
+        { h: [22, 83], n: [31, 86], e: [31, 72], w: [31, 57], p: [60, 86], k: [60, 64], a: [76, 64], foot: [76, 57] },
+        { h: [22, 83], n: [31, 86], e: [17, 82], w: [3, 78], p: [60, 86], k: [78, 80], a: [95, 79], foot: [97, 73],
+          e2: [31, 72], w2: [31, 57], k2: [60, 64], a2: [76, 64], foot2: [76, 57] },
+      ],
+    },
+    trapbar: {
+      name: 'Kreuzheben (Trap-Bar)', kind: 'main', unit: 'kg', inc: 5, rest: 150, thumb: 0,
+      cues: ['Mitte in der Stange stehen, Griffe seitlich', 'Bauch fest, durch die Fersen hochdrücken, oben Hüfte strecken'],
+      video: 'Trap Bar Kreuzheben Ausführung',
+      poses: [
+        { h: [69, 37], n: [63, 43], e: [63, 58], w: [63, 72], p: [42, 64], k: [60, 74], a: [50, 92], props: [{ t: 'plate', at: [62, 77], r: 10 }] },
+        pose({ e: [51, 35], w: [51, 50], props: [{ t: 'plate', at: [51, 55], r: 10 }] }),
+      ],
+    },
+    ohp: {
+      name: 'Schulterdrücken', kind: 'main', unit: 'kg', inc: 1.25, rest: 120,
+      cues: ['Po und Bauch fest, kein Hohlkreuz', 'Stange senkrecht über den Kopf drücken, Kopf danach leicht nach vorn'],
+      video: 'Schulterdrücken stehend Langhantel Ausführung',
+      poses: [
+        pose({ e: [57, 32], w: [57, 18], props: [{ t: 'plate', at: [58, 16], back: true }] }),
+        pose({ e: [51, 5], w: [51, -10], props: [{ t: 'plate', at: [51, -11], back: true }] }),
+      ],
+    },
+    latpull: {
+      name: 'Latzug', kind: 'acc', unit: 'kg', inc: 2.5, rest: 90,
+      cues: ['Oberschenkel unter dem Polster, leicht zurücklehnen', 'Stange zur oberen Brust ziehen, Ellbogen nach unten'],
+      video: 'Latzug Ausführung',
+      poses: [
+        { h: [45, 32], n: [43, 40], e: [46, 25], w: [49, 10], p: [45, 70], k: [66, 70], a: [67, 92],
+          props: [{ t: 'box', x: 32, y: 73, w: 24, h: 19 }, { t: 'box', x: 60, y: 61, w: 13, h: 5 }, { t: 'line', from: [49, 10], to: [49, -20], back: true }, { t: 'bar', at: [49, 10] }] },
+        { h: [45, 32], n: [43, 40], e: [37, 53], w: [49, 44], p: [45, 70], k: [66, 70], a: [67, 92],
+          props: [{ t: 'box', x: 32, y: 73, w: 24, h: 19 }, { t: 'box', x: 60, y: 61, w: 13, h: 5 }, { t: 'line', from: [50, 43], to: [49, -20], back: true }, { t: 'bar', at: [50, 43] }] },
+      ],
+    },
+    lunge: {
+      name: 'Ausfallschritte', kind: 'acc', unit: 'kg/Hand', inc: 2, rest: 90, repUnit: 'Wdh./Bein',
+      cues: ['Großer Schritt nach vorn, Oberkörper aufrecht', 'Hinteres Knie Richtung Boden, über die vordere Ferse zurück'],
+      video: 'Ausfallschritte Kurzhantel Ausführung',
+      poses: [
+        pose({ e: [50, 35], w: [50, 50], props: [{ t: 'db', at: [50, 53] }] }),
+        { h: [50, 32], n: [48, 40], e: [48, 55], w: [48, 69], p: [48, 70], k: [68, 70], a: [70, 92],
+          k2: [42, 90], a2: [24, 86], foot2: [30, 92], props: [{ t: 'db', at: [48, 72] }] },
+      ],
+    },
+    farmer: {
+      name: "Farmer's Walk", kind: 'carry', unit: 'kg/Hand', inc: 2, rest: 90, repUnit: 'Sek.',
+      cues: ['Schwere Kurzhanteln, Schultern tief und hinten', 'Aufrecht, kurze schnelle Schritte, ruhig atmen'],
+      video: 'Farmers Walk Ausführung',
+      poses: [
+        pose({ e: [50, 35], w: [50, 50], props: [{ t: 'db', at: [50, 54] }] }),
+        { h: [53, 12], n: [51, 20], e: [51, 35], w: [51, 50], p: [50, 48], k: [57, 71], a: [62, 91],
+          k2: [45, 71], a2: [39, 92], props: [{ t: 'db', at: [51, 54] }] },
+      ],
+    },
+  };
+
+  const ln = (a, b, w, cls = 'lb') => `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke-width="${w}"/>`;
+
+  function prop(p) {
+    switch (p.t) {
+      case 'plate': {
+        const r = p.r || 9;
+        return `<circle class="pp" cx="${p.at[0]}" cy="${p.at[1]}" r="${r}"/><circle class="pf" cx="${p.at[0]}" cy="${p.at[1]}" r="2"/>`;
+      }
+      case 'db': return `<circle class="pf" cx="${p.at[0]}" cy="${p.at[1]}" r="${p.r || 4.5}"/>`;
+      case 'kb': return `<path class="ph" d="M${p.at[0] - 3.5} ${p.at[1] - 3} q3.5 -6 7 0"/><circle class="pf" cx="${p.at[0]}" cy="${p.at[1] + 1}" r="5.5"/>`;
+      case 'bench': return `<rect class="pm" x="${p.x1}" y="${p.y}" width="${p.x2 - p.x1}" height="4" rx="1.5"/>${ln([p.x1 + 6, p.y + 4], [p.x1 + 6, 92], 2.4, 'pl')}${ln([p.x2 - 6, p.y + 4], [p.x2 - 6, 92], 2.4, 'pl')}`;
+      case 'box': return `<rect class="pm" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="1.5"/>`;
+      case 'line': return ln(p.from, p.to, p.thick ? 2.6 : 1.2, 'pl');
+      case 'bar': return ln([p.at[0] - 12, p.at[1]], [p.at[0] + 12, p.at[1]], 3, 'pb');
+      default: return '';
+    }
+  }
+
+  function body(q) {
+    const props = q.props || [];
+    const back = props.filter(p => p.back || p.t === 'bench' || p.t === 'box').map(prop).join('');
+    const front = props.filter(p => !(p.back || p.t === 'bench' || p.t === 'box')).map(prop).join('');
+    const foot = q.foot || [q.a[0] + 7, q.a[1]];
+    let far = '';
+    if (q.e2) far += ln(q.n, q.e2, 5, 'lf') + ln(q.e2, q.w2, 5, 'lf');
+    if (q.k2) far += ln(q.p, q.k2, 5.5, 'lf') + ln(q.k2, q.a2, 5.5, 'lf') + ln(q.a2, q.foot2 || [q.a2[0] + 7, q.a2[1]], 4, 'lf');
+    return back + far +
+      ln(q.n, q.p, 7) + ln(q.p, q.k, 6) + ln(q.k, q.a, 6) + ln(q.a, foot, 4.5) +
+      ln(q.n, q.e, 5) + ln(q.e, q.w, 5) +
+      `<circle class="hd" cx="${q.h[0]}" cy="${q.h[1]}" r="6"/>` + front;
+  }
+
+  const FLOOR = '<line class="fl" x1="0" y1="94.5" x2="100" y2="94.5"/>';
+
+  // Two poses with an arrow between them.
+  function figureSVG(id) {
+    const ex = EX[id];
+    const [a, b] = ex.poses;
+    return `<svg class="fig-ex" viewBox="0 -22 214 120" role="img" aria-label="${ex.name}: Start- und Endposition">
+      <g>${FLOOR}${body(a)}</g>
+      <path class="ar" d="M100 34 h12 m-4 -4 l4 4 l-4 4"/>
+      <g transform="translate(114 0)">${FLOOR}${body(b)}</g>
+    </svg>`;
+  }
+
+  // Small thumbnail: end pose only.
+  function thumbSVG(id) {
+    const ex = EX[id];
+    return `<svg class="fig-th" viewBox="0 -22 100 120" aria-hidden="true">${FLOOR}${body(ex.poses[ex.thumb ?? 1])}</svg>`;
+  }
+
+  window.EX = EX;
+  window.figureSVG = figureSVG;
+  window.thumbSVG = thumbSVG;
+})();

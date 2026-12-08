@@ -18,6 +18,7 @@ const fmtDate = (s) => { const d = pdate(s); return `${WDL[d.getDay()]}, ${d.get
 const fmtShort = (s) => { const d = pdate(s); return `${WD[d.getDay()]} ${d.getDate()}.${d.getMonth() + 1}.`; };
 const fmtTime = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const num = (v) => (Math.round(v * 100) / 100).toString().replace('.', ',');
+const ago = (d) => { const n = diffDays(d, today()); return n <= 0 ? 'heute' : n === 1 ? 'gestern' : `vor ${n} Tagen`; };
 const mmss = (s) => `${Math.floor(s / 60)}:${pad(Math.floor(s % 60))}`;
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -33,26 +34,124 @@ const DEF = () => ({
   workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false,
 });
 let S;
-function load() {
+const SCHEMA = 2;
+// Fill in defaults and upgrade older saved shapes. Keeps every existing key and id.
+function normalize(raw) {
   const d = DEF();
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (raw && typeof raw === 'object') {
-      S = Object.assign(d, raw);
-      S.settings = Object.assign(DEF().settings, raw.settings || {});
-      S.settings.times = Object.assign(DEF().settings.times, (raw.settings || {}).times || {});
-      return;
-    }
-  } catch (e) { /* fall through */ }
-  S = d;
+  if (!raw || typeof raw !== 'object') return d;
+  const s = Object.assign(d, raw);
+  s.settings = Object.assign(DEF().settings, raw.settings || {});
+  s.settings.times = Object.assign(DEF().settings.times, (raw.settings || {}).times || {});
+  ['workouts', 'meditations', 'checks', 'calm', 'triggers'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+  ['journal', 'reviews'].forEach((k) => { if (!s[k] || typeof s[k] !== 'object') s[k] = {}; });
+  if (s.settings.encBackup === undefined) s.settings.encBackup = true;
+  s.v = SCHEMA;
+  return s;
+}
+
+// IndexedDB is the main store; localStorage keeps a mirror copy.
+const DB_NAME = 'staerke', STORE = 'kv';
+let dbp = null;
+function getDB() {
+  if (!dbp) {
+    dbp = new Promise((res, rej) => {
+      const r = indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  return dbp;
+}
+async function idbGet(k) {
+  const db = await getDB();
+  return new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+}
+async function idbSet(k, v) {
+  const db = await getDB();
+  return new Promise((res, rej) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+}
+async function idbDel(k) {
+  const db = await getDB();
+  return new Promise((res, rej) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+}
+const parse = (txt) => { try { return JSON.parse(txt || 'null'); } catch (e) { return null; } };
+async function load() {
+  let a = null, b = null;
+  try { a = parse(await idbGet('state')); } catch (e) { /* IndexedDB unavailable */ }
+  try { b = parse(localStorage.getItem(KEY)); } catch (e) { /* ignore */ }
+  // take whichever copy was saved last (old v1 data has no savedAt and lives only in localStorage)
+  const pick = a && b ? ((a.savedAt || 0) >= (b.savedAt || 0) ? a : b) : (a || b);
+  S = normalize(pick);
+  if (pick && !a) save(); // first run of v2: copy existing data into IndexedDB
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Speichern fehlgeschlagen'); }
+  if (!S) return;
+  S.savedAt = Date.now();
+  const json = JSON.stringify(S);
+  let ok = false;
+  try { localStorage.setItem(KEY, json); ok = true; } catch (e) { /* mirror failed */ }
+  idbSet('state', json).catch(() => { if (!ok) toast('Speichern fehlgeschlagen'); });
 }
 let saveT;
 const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(save, 350); };
-load();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+// ---------- backup crypto (AES-GCM 256, key from password via PBKDF2-SHA256) ----------
+const PW_KEY = 'sv-backup-pw';
+const ITER = 310000;
+function b64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function deriveKey(pw, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function makeBackup(pw) {
+  const head = { format: 'staerke-backup', v: 1, created: new Date().toISOString(), schema: SCHEMA };
+  if (!pw) return JSON.stringify(Object.assign(head, { enc: null, state: S }));
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(pw, salt, ITER);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(S)));
+  return JSON.stringify(Object.assign(head, { enc: 'AES-GCM-256', kdf: 'PBKDF2-SHA256', iter: ITER, salt: b64(salt), iv: b64(iv), data: b64(ct) }));
+}
+async function openBackup(f, pw) {
+  const key = await deriveKey(pw, unb64(f.salt), f.iter);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(f.iv) }, key, unb64(f.data));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+const savedPw = () => { try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
+const countOf = (st) => ({
+  wo: (st.workouts || []).length,
+  jr: Object.values(st.journal || {}).filter((j) => j && j.person && String(j.person).trim()).length,
+  md: (st.meditations || []).length,
+});
+const countTxt = (c) => `${c.wo} ${c.wo === 1 ? 'Training' : 'Trainings'}, ${c.jr} Tagebuch-${c.jr === 1 ? 'Eintrag' : 'Einträge'}, ${c.md} ${c.md === 1 ? 'Meditation' : 'Meditationen'}`;
+
+// Merge an imported state into the current one without losing anything.
+function mergeState(cur, inc) {
+  const out = normalize(JSON.parse(JSON.stringify(cur)));
+  const fresh = cur.workouts.length + Object.keys(cur.journal).length + cur.meditations.length === 0;
+  const union = (x, y, key) => { const m = new Map(); x.concat(y).forEach((it) => { const k = key(it); if (!m.has(k)) m.set(k, it); }); return [...m.values()]; };
+  const ts = (k) => (p, q) => (p[k] || 0) - (q[k] || 0);
+  out.workouts = union(cur.workouts, inc.workouts, (x) => x.id || x.startedAt).sort(ts('startedAt'));
+  out.meditations = union(cur.meditations, inc.meditations, (x) => x.ts || `${x.date}-${x.min}`).sort(ts('ts'));
+  out.checks = union(cur.checks, inc.checks, (x) => x.ts).sort(ts('ts'));
+  out.calm = union(cur.calm, inc.calm, (x) => x.ts).sort(ts('ts'));
+  out.triggers = union(cur.triggers, inc.triggers, (x) => x.ts).sort(ts('ts'));
+  Object.entries(inc.journal).forEach(([d, j]) => { const c = out.journal[d]; if (!c || (j.updated || 0) > (c.updated || 0)) out.journal[d] = j; });
+  Object.entries(inc.reviews).forEach(([k, r]) => {
+    const c = out.reviews[k] || {};
+    const m = Object.assign({}, r);
+    Object.entries(c).forEach(([f, v]) => { if (v && String(v).trim()) m[f] = v; });
+    out.reviews[k] = m;
+  });
+  out.ladder = Math.max(cur.ladder || 1, inc.ladder || 1);
+  if (fresh) { out.settings = Object.assign({}, inc.settings); out.welcomed = true; }
+  out.settings.start = cur.settings.start < inc.settings.start ? cur.settings.start : inc.settings.start;
+  out.settings.lastExport = cur.settings.lastExport || inc.settings.lastExport;
+  if (!out.active && inc.active) out.active = inc.active;
+  return out;
+}
 
 let toastT;
 function toast(msg) {
@@ -140,6 +239,7 @@ let route = 'heute';
 let observers = [];
 function go(r) { if (location.hash !== '#' + r) location.hash = r; else render(); }
 function render() {
+  if (!S) return; // still loading
   const h = (location.hash || '').replace('#', '');
   route = ROUTES.includes(h) ? h : 'heute';
   observers.forEach((o) => o.disconnect()); observers = [];
@@ -206,9 +306,9 @@ function vHeute() {
   if (jDone) done.push('Tagebuch'); else cards.push(jCard);
   if (reviewDue) cards.push(`<article class="card"><div class="card-when">Sonntag</div><h3>Wochenrückblick</h3><p class="small muted">Die Zahlen sind schon ausgefüllt. Du beantwortest nur 3 Fragen.</p><a class="btn" href="#rueckblick">Öffnen</a></article>`);
 
-  const hasData = S.workouts.length + Object.keys(S.journal).length > 3;
+  const hasData = S.workouts.length + Object.keys(S.journal).length + S.meditations.length >= 3;
   const lastExp = S.settings.lastExport;
-  if (hasData && (!lastExp || diffDays(lastExp, t) >= 14)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">Deine Einträge liegen nur auf diesem Handy. Einmal sichern dauert 5 Sekunden.</p><button class="btn" data-a="export">Backup speichern</button></article>`);
+  if (hasData && (!lastExp || diffDays(lastExp, t) >= 7)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">${lastExp ? `Letztes Backup: ${ago(lastExp)}.` : 'Noch kein Backup.'} Deine Einträge liegen nur auf diesem Handy. Ein Tipp, dann ab damit in Drive oder an dich per Mail.</p><button class="btn" data-a="backup">Backup erstellen</button></article>`);
 
   const g = randomGem(t);
   return `
@@ -656,14 +756,36 @@ function vEinstellungen() {
     <label class="f" for="stdate">Beginn von Woche 1 <small>Bestimmt Woche und Phase. Aktuell: Woche ${weekNo()}.</small></label>
     <input type="date" id="stdate" value="${st.start}" data-f="start">
   </article>
-  <h2>Backup</h2>
+  <h2>Datensicherheit</h2>
   <article class="card">
-    <p class="small">Alle Einträge liegen nur auf diesem Handy, nirgends sonst. ${st.lastExport ? `Letztes Backup: ${fmtShort(st.lastExport)}.` : 'Noch kein Backup.'}</p>
-    <button class="btn block" data-a="export">Backup speichern</button>
-    <label class="btn ghost block mt" for="imp">Backup laden</label><input type="file" id="imp" accept="application/json,.json" hidden data-f="import">
-    <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten löschen</button>
+    <p class="small">Alle Einträge liegen nur auf diesem Handy, nirgends sonst. Löschst du die App oder wechselst das Handy, sind sie ohne Backup weg.</p>
+    <div class="kv">
+      <div><span>Auf diesem Gerät</span><b>${countTxt(countOf(S))}</b></div>
+      <div><span>Letztes Backup</span><b>${st.lastExport ? `${fmtShort(st.lastExport)} (${ago(st.lastExport)})` : 'noch keins'}</b></div>
+      <div><span>Speicher geschützt</span><b id="persist">wird geprüft …</b></div>
+    </div>
+    <button class="btn block mt" data-a="backup">Backup erstellen</button>
+    <label class="btn ghost block mt" for="imp">Backup laden</label><input type="file" id="imp" accept=".txt,.json,text/plain,application/json" hidden data-f="import">
+    ${hasUndo ? '<button class="btn ghost block mt" data-a="undoImport">Letzten Import rückgängig machen</button>' : ''}
   </article>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 1</p>`;
+  <article class="card">
+    <h3>Verschlüsselung</h3>
+    <label class="toggle"><input type="checkbox" data-f="encToggle" ${st.encBackup ? 'checked' : ''}><span>Backups mit Passwort verschlüsseln <small>Empfohlen. Liegt das Backup in Drive oder im Postfach, kann es ohne Passwort niemand lesen.</small></span></label>
+    ${st.encBackup ? `<p class="tiny mt">${savedPw() ? 'Passwort ist auf diesem Gerät gespeichert, Backups gehen mit einem Tipp.' : 'Beim ersten Backup legst du ein Passwort fest.'}</p>
+      ${savedPw() ? '<button class="link" data-a="pwForget">Passwort ändern oder vergessen</button>' : ''}` : '<p class="tiny mt">Unverschlüsselte Backups kann jeder lesen, der die Datei bekommt.</p>'}
+  </article>
+  <details>
+    <summary>Umziehen: neues Handy oder neue Adresse</summary>
+    <ol class="small" style="padding-left:20px;margin:0">
+      <li>Auf dem <b>alten</b> Handy (oder unter der alten Adresse): „Backup erstellen“ → in Google Drive speichern oder an dich mailen.</li>
+      <li>Auf dem <b>neuen</b> Handy die App-Adresse in Chrome öffnen → ⋮ → „App installieren“.</li>
+      <li>Dort: Mehr → Einstellungen → „Backup laden“ → Datei aus Drive oder Mail wählen → Passwort eingeben.</li>
+      <li>„Zusammenführen“ wählen. Nichts geht verloren, auch wenn auf dem neuen Handy schon Einträge sind.</li>
+      <li>Die Kalender-Erinnerungen hängen an deinem Google-Konto und kommen von selbst mit. Nur bei einer <b>neuen Adresse</b> die Termine einmal neu eintragen.</li>
+    </ol>
+  </details>
+  <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
+  <p class="tiny center">Stärke &amp; Verbindung · Version 2</p>`;
 }
 
 // ---------- views registry ----------
@@ -672,6 +794,13 @@ const AFTER = {
   ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { S.calm.push({ ts: Date.now(), logged: false }); save(); AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); },
+  einstellungen: () => {
+    const el = $('#persist');
+    if (!navigator.storage || !navigator.storage.persisted) { el.textContent = 'unbekannt'; return; }
+    navigator.storage.persisted().then((p) => {
+      el.innerHTML = p ? 'ja ✓' : 'noch nicht <span class="tiny">(App installieren hilft)</span>';
+    }).catch(() => { el.textContent = 'unbekannt'; });
+  },
 };
 window.addEventListener('hashchange', () => { if (route !== 'ruhe') { ruheStage = 'breath'; AFTER.ruhe.logged = false; } if (route !== 'training') lastSummary = null; if (route !== 'meditation') medDoneInfo = null; });
 
@@ -754,16 +883,132 @@ const ACT = {
   ladder: (d) => { S.ladder = Number(d.v); save(); render(); },
   lift: (d) => { liftSel = d.v; render(); },
   tday: (d) => { const v = Number(d.v), a = S.settings.trainDays; const i = a.indexOf(v); if (i >= 0) a.splice(i, 1); else a.push(v); a.sort(); save(); render(); },
-  export: () => {
-    try {
-      const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `staerke-verbindung-backup-${today()}.json`;
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      S.settings.lastExport = today(); save(); toast('Backup gespeichert (Downloads)'); render();
-    } catch (e) { toast('Backup fehlgeschlagen'); }
+  // --- backup ---
+  backup: () => {
+    if (!S.settings.encBackup) return buildBackup('');
+    const pw = savedPw();
+    if (pw) return buildBackup(pw);
+    sheet(`<h3>Backup-Passwort festlegen</h3>
+      <p class="small muted">Damit wird jedes Backup verschlüsselt. <b>Schreib es dir auf:</b> Ohne Passwort lässt sich ein Backup nicht mehr öffnen, auch nicht von mir.</p>
+      <label class="f" for="pw1">Passwort <small>mindestens 8 Zeichen</small></label><input type="password" id="pw1" autocomplete="new-password">
+      <label class="f" for="pw2">Wiederholen</label><input type="password" id="pw2" autocomplete="new-password">
+      <label class="toggle mt"><input type="checkbox" id="pwkeep" checked><span>Auf diesem Gerät merken <small>Dann gehen künftige Backups mit einem Tipp.</small></span></label>
+      <p class="tiny" id="pwerr" style="color:#c2453a"></p>
+      <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Abbrechen</button><button class="btn" data-a="pwSet">Weiter</button></div>`);
   },
-  wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', () => { localStorage.removeItem(KEY); load(); save(); toast('Gelöscht'); go('heute'); }),
+  pwSet: () => {
+    const a = $('#pw1').value, b = $('#pw2').value, err = $('#pwerr');
+    if (a.length < 8) { err.textContent = 'Bitte mindestens 8 Zeichen.'; return; }
+    if (a !== b) { err.textContent = 'Die beiden Passwörter sind verschieden.'; return; }
+    if ($('#pwkeep').checked) { try { localStorage.setItem(PW_KEY, a); } catch (e) { /* ignore */ } }
+    buildBackup(a);
+  },
+  pwForget: (d, el) => arm(el, 'Tippe nochmal: Passwort vergessen?', () => { try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } toast('Beim nächsten Backup legst du ein neues fest'); render(); }),
+  shareBackup: async () => {
+    if (!BK) return;
+    try {
+      await navigator.share({ files: [BK.file], title: 'Stärke & Verbindung · Backup' });
+      backupDone();
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      toast('Teilen nicht möglich, ich speichere die Datei');
+      ACT.downloadBackup();
+    }
+  },
+  downloadBackup: () => {
+    if (!BK) return;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(BK.file); a.download = BK.file.name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    backupDone('Gespeichert im Ordner „Downloads“');
+  },
+  // --- import ---
+  impPw: async () => {
+    const pw = $('#ipw').value, err = $('#ipwerr');
+    err.textContent = 'Entschlüssle …';
+    try { const st = await openBackup(IMP.file, pw); showImport(st); } catch (e) { err.textContent = 'Passwort falsch, oder die Datei ist beschädigt.'; }
+  },
+  impMerge: () => applyImport(mergeState(S, normalize(IMP.state)), 'Zusammengeführt'),
+  impReplace: (d, el) => arm(el, 'Tippe nochmal: wirklich ersetzen?', () => applyImport(normalize(IMP.state), 'Ersetzt')),
+  undoImport: async () => {
+    try {
+      const prev = parse(await idbGet('undo'));
+      if (!prev) { toast('Nichts zum Rückgängigmachen'); return; }
+      S = normalize(prev); save(); await idbDel('undo'); hasUndo = false; toast('Import rückgängig gemacht'); render();
+    } catch (e) { toast('Rückgängig fehlgeschlagen'); }
+  },
+  sheetClose: () => closeSheet(),
+  reload: () => location.reload(),
+  wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', async () => {
+    try { localStorage.removeItem(KEY); await idbDel('state'); await idbDel('undo'); } catch (e) { /* ignore */ }
+    S = normalize(null); save(); toast('Gelöscht'); go('heute');
+  }),
 };
+ACT.export = ACT.backup; // old button name
+
+// ---------- backup / import helpers ----------
+let BK = null, IMP = null, hasUndo = false;
+async function buildBackup(pw) {
+  sheet(`<h3>Backup wird erstellt …</h3><p class="small muted">${pw ? 'Verschlüsseln dauert einen Moment.' : ''}</p>`);
+  try {
+    const txt = await makeBackup(pw);
+    const name = `staerke-backup-${today()}${pw ? '' : '-unverschluesselt'}.txt`;
+    BK = { file: new File([txt], name, { type: 'text/plain' }) };
+    const canShare = !!(navigator.canShare && navigator.canShare({ files: [BK.file] }));
+    sheet(`<h3>Backup bereit</h3>
+      <p class="small">${countTxt(countOf(S))} · ${Math.max(1, Math.round(txt.length / 1024))} KB · ${pw ? 'verschlüsselt' : '<b>unverschlüsselt</b>'}</p>
+      <p class="tiny">Am sichersten: in Google Drive speichern oder an dich selbst mailen. So überlebt es auch einen Handy-Verlust.</p>
+      <div class="sheet-acts col">
+        ${canShare ? '<button class="btn" data-a="shareBackup">Teilen: Drive, Mail …</button>' : ''}
+        <button class="btn ${canShare ? 'ghost' : ''}" data-a="downloadBackup">Als Datei speichern</button>
+        <button class="link" data-a="sheetClose">Schließen</button>
+      </div>`);
+  } catch (e) {
+    sheet(`<h3>Backup fehlgeschlagen</h3><p class="small">${esc(e && e.message)}</p><div class="sheet-acts"><button class="btn" data-a="sheetClose">OK</button></div>`);
+  }
+}
+function backupDone(msg) {
+  S.settings.lastExport = today(); save();
+  closeSheet(); toast(msg || 'Backup erstellt'); render();
+}
+function readImport(file) {
+  file.text().then((txt) => {
+    const f = parse(txt);
+    if (!f) throw new Error('bad');
+    IMP = { file: f };
+    if (f.format === 'staerke-backup' && f.enc) {
+      sheet(`<h3>Backup öffnen</h3><p class="small muted">Erstellt am ${esc(new Date(f.created).toLocaleDateString('de-DE'))}. Gib das Backup-Passwort ein.</p>
+        <label class="f" for="ipw">Passwort</label><input type="password" id="ipw" autocomplete="current-password">
+        <p class="tiny" id="ipwerr" style="color:#c2453a"></p>
+        <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Abbrechen</button><button class="btn" data-a="impPw">Öffnen</button></div>`);
+      return;
+    }
+    const st = f.format === 'staerke-backup' ? f.state : f; // plain v2 backup, or a v1 .json export
+    showImport(st);
+  }).catch(() => toast('Diese Datei ist kein Backup der App'));
+}
+function showImport(st) {
+  if (!st || typeof st !== 'object' || !st.settings) { closeSheet(); toast('Diese Datei ist kein Backup der App'); return; }
+  IMP.state = st;
+  const created = IMP.file.created ? new Date(IMP.file.created).toLocaleDateString('de-DE') : 'unbekannt';
+  sheet(`<h3>Backup gefunden</h3>
+    <div class="kv"><div><span>Im Backup (${esc(created)})</span><b>${countTxt(countOf(st))}</b></div><div><span>Auf diesem Gerät</span><b>${countTxt(countOf(S))}</b></div></div>
+    <p class="tiny mt"><b>Zusammenführen</b> behält alles von beiden Seiten. <b>Ersetzen</b> verwirft, was jetzt auf dem Gerät ist. Beides lässt sich danach in den Einstellungen rückgängig machen.</p>
+    <div class="sheet-acts col"><button class="btn" data-a="impMerge">Zusammenführen</button><button class="btn ghost" data-a="impReplace">Komplett ersetzen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`);
+}
+async function applyImport(next, msg) {
+  try { await idbSet('undo', JSON.stringify(S)); hasUndo = true; } catch (e) { /* undo not available */ }
+  // the imported file itself is a backup: count its date as the last backup
+  const made = IMP && IMP.file && IMP.file.created ? dkey(new Date(IMP.file.created)) : null;
+  if (made && (!next.settings.lastExport || made > next.settings.lastExport)) next.settings.lastExport = made;
+  S = next; save(); IMP = null; closeSheet(); toast(`${msg}: ${countTxt(countOf(S))}`); render();
+}
+function sheet(html) {
+  const el = $('#sheet');
+  el.innerHTML = `<div class="sheet-bg" data-a="sheetClose"></div><div class="sheet-card" role="dialog" aria-modal="true">${html}</div>`;
+  el.hidden = false;
+  const inp = el.querySelector('input[type=password]'); if (inp) setTimeout(() => inp.focus(), 60);
+}
+function closeSheet() { const el = $('#sheet'); el.hidden = true; el.innerHTML = ''; }
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-a]');
   if (!el) return;
@@ -789,14 +1034,14 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.dataset && el.dataset.f === 'import' && el.files && el.files[0]) {
-    el.files[0].text().then((txt) => {
-      const data = JSON.parse(txt);
-      if (!data || !data.settings) throw new Error('bad');
-      localStorage.setItem(KEY, JSON.stringify(data)); load(); toast('Backup geladen'); render();
-    }).catch(() => toast('Datei nicht lesbar'));
-  }
+  if (el.dataset && el.dataset.f === 'import' && el.files && el.files[0]) { readImport(el.files[0]); el.value = ''; }
+  if (el.dataset && el.dataset.f === 'encToggle') { S.settings.encBackup = el.checked; save(); render(); }
   if (el.dataset && el.dataset.f === 'start') render();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'ipw') ACT.impPw();
+  if (e.key === 'Enter' && e.target.id === 'pw2') ACT.pwSet();
+  if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet();
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -805,8 +1050,21 @@ document.addEventListener('visibilitychange', () => {
   } else { save(); }
 });
 
-render();
+// ---------- boot ----------
+(async () => {
+  await load();
+  try { hasUndo = !!(await idbGet('undo')); } catch (e) { /* ignore */ }
+  render();
+})();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => {});
+  // a new version took over: offer a reload instead of forcing one (could be mid-workout)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    const t = $('#toast');
+    t.innerHTML = 'Neue Version bereit <button data-a="reload">Neu laden</button>';
+    t.hidden = false; clearTimeout(toastT);
+  });
 }
 }

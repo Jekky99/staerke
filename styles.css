@@ -326,6 +326,35 @@ details[open] { padding-bottom: 14px; }
 .days .chip { min-width: 44px; padding: 0; flex: 1; }
 .days { flex-wrap: nowrap; }
 
+/* bottom sheet dialog */
+.sheet { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center; }
+.sheet[hidden] { display: none; }
+.sheet-bg { position: absolute; inset: 0; background: rgba(8, 12, 18, .55); }
+.sheet-card {
+  position: relative; width: min(560px, 100%); max-height: 90dvh; overflow-y: auto;
+  background: var(--surface); border-radius: 22px 22px 0 0;
+  padding: 22px 18px calc(18px + var(--safe-b)); box-shadow: 0 -8px 30px rgba(0,0,0,.25);
+}
+.sheet-card h3 { font-size: 21px; margin-bottom: 8px; }
+.sheet-acts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-top: 16px; }
+.sheet-acts.col { grid-template-columns: minmax(0, 1fr); }
+.sheet-acts .link { justify-content: center; }
+input[type=password] { width: 100%; font-size: 16px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--surface); padding: 12px 14px; }
+input[type=password]:focus { outline: none; border-color: var(--accent); }
+
+/* key-value rows */
+.kv { display: grid; gap: 8px; margin: 10px 0 4px; }
+.kv > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; border-top: 1px solid var(--line); padding-top: 8px; }
+.kv > div:first-child { border-top: 0; padding-top: 0; }
+.kv span { color: var(--muted); font-size: 14px; flex: none; }
+.kv b { text-align: right; font-weight: 600; font-size: 15px; }
+
+/* toggle row */
+.toggle { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.toggle input { width: 22px; height: 22px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.toggle small { display: block; color: var(--muted); font-size: 14px; }
+.toast button { margin-left: 10px; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 14px; padding: 6px 12px; font-weight: 700; }
+
 @media (prefers-reduced-motion: reduce) {
   .breath-ring::before, .rest .orb { animation: none; transform: scale(.85); }
   .med-ring .fg { transition: none; }

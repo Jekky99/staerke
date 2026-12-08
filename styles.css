@@ -355,6 +355,29 @@ input[type=password]:focus { outline: none; border-color: var(--accent); }
 .toggle small { display: block; color: var(--muted); font-size: 14px; }
 .toast button { margin-left: 10px; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 14px; padding: 6px 12px; font-weight: 700; }
 
+/* lock screen + PIN pad */
+.lock .night-in { justify-content: center; gap: 8px; }
+.lock-top { text-align: center; margin-bottom: 8px; }
+.lock-icon { width: 64px; height: 64px; border-radius: 16px; display: block; margin: 0 auto 12px; }
+.lock h1 { margin: 0 0 2px; }
+.padwrap { max-width: 300px; margin: 0 auto; width: 100%; }
+.pin-dots { display: flex; justify-content: center; gap: 14px; margin: 14px 0 6px; min-height: 16px; }
+.pin-dots i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; opacity: .55; }
+.pin-dots i.on { background: currentColor; opacity: 1; }
+.pin-msg { text-align: center; min-height: 22px; font-size: 14px; color: var(--muted); margin: 0 0 10px; }
+.night .pin-msg { color: var(--night-muted); }
+.pad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; justify-items: center; }
+.pk {
+  width: 72px; height: 72px; border-radius: 50%; border: 0;
+  background: var(--bg); color: var(--ink); font-size: 28px; font-weight: 500;
+  display: grid; place-items: center;
+}
+.night .pk { background: rgba(230, 235, 245, .1); color: var(--night-ink); }
+.pk:active { transform: scale(.94); }
+.pk.del { background: transparent; font-size: 24px; }
+.pk.fp { background: transparent; }
+.pk.fp svg { width: 34px; height: 34px; fill: none; stroke: #8fd6db; stroke-width: 1.8; stroke-linecap: round; }
+
 @media (prefers-reduced-motion: reduce) {
   .breath-ring::before, .rest .orb { animation: none; transform: scale(.85); }
   .med-ring .fg { transition: none; }

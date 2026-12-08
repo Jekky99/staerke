@@ -76,22 +76,59 @@ async function idbDel(k) {
   return new Promise((res, rej) => { const t = db.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
 }
 const parse = (txt) => { try { return JSON.parse(txt || 'null'); } catch (e) { return null; } };
-async function load() {
-  let a = null, b = null;
-  try { a = parse(await idbGet('state')); } catch (e) { /* IndexedDB unavailable */ }
-  try { b = parse(localStorage.getItem(KEY)); } catch (e) { /* ignore */ }
-  // take whichever copy was saved last (old v1 data has no savedAt and lives only in localStorage)
-  const pick = a && b ? ((a.savedAt || 0) >= (b.savedAt || 0) ? a : b) : (a || b);
-  S = normalize(pick);
-  if (pick && !a) save(); // first run of v2: copy existing data into IndexedDB
+// ---------- app lock state ----------
+// With the lock on, the state is stored AES-GCM encrypted with a random data key (DK).
+// DK only lives in memory while unlocked; on disk it is wrapped by the PIN and, optionally, the fingerprint.
+const LOCK_KEY = 'sv-lock';
+let LOCK = null;     // lock record (salt, wrapped keys, settings) or null when the lock is off
+let DK = null;       // data key, in memory only while unlocked
+let LOCKED = false;
+const te = (s) => new TextEncoder().encode(s);
+const rnd = (n) => crypto.getRandomValues(new Uint8Array(n));
+async function encStore(json, savedAt) {
+  if (!LOCK) return json;
+  if (!DK) throw new Error('locked');
+  const iv = rnd(12);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, DK, te(json));
+  return JSON.stringify({ enc: 'sv-aes-gcm', savedAt, iv: b64(iv), data: b64(ct) });
 }
+async function decStore(txt) {
+  const o = parse(txt);
+  if (!o || o.enc !== 'sv-aes-gcm') return o; // plain (lock was off when saved)
+  if (!DK) throw new Error('locked');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, DK, unb64(o.data));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function readRaw() {
+  let a = null, b = null;
+  try { a = await idbGet('state'); } catch (e) { /* IndexedDB unavailable */ }
+  try { b = localStorage.getItem(KEY); } catch (e) { /* ignore */ }
+  const pa = parse(a), pb = parse(b);
+  // take whichever copy was saved last (old v1 data has no savedAt and lives only in localStorage)
+  const raw = pa && pb ? ((pa.savedAt || 0) >= (pb.savedAt || 0) ? a : b) : (a || b);
+  return { raw, inIdb: !!a };
+}
+async function load() {
+  try { LOCK = (await idbGet('lock')) || null; } catch (e) { /* ignore */ }
+  if (!LOCK) { try { LOCK = parse(localStorage.getItem(LOCK_KEY)); } catch (e) { /* ignore */ } }
+  if (LOCK) { LOCKED = true; return; }
+  const { raw, inIdb } = await readRaw();
+  S = normalize(parse(raw));
+  if (raw && !inIdb) save(); // first run of v2: copy existing data into IndexedDB
+}
+let saveChain = Promise.resolve();
 function save() {
-  if (!S) return;
+  if (!S || LOCKED) return saveChain;
   S.savedAt = Date.now();
-  const json = JSON.stringify(S);
-  let ok = false;
-  try { localStorage.setItem(KEY, json); ok = true; } catch (e) { /* mirror failed */ }
-  idbSet('state', json).catch(() => { if (!ok) toast('Speichern fehlgeschlagen'); });
+  const json = JSON.stringify(S), at = S.savedAt;
+  // chained so writes never land out of order (encryption is async)
+  saveChain = saveChain.then(async () => {
+    const out = await encStore(json, at);
+    let ok = false;
+    try { localStorage.setItem(KEY, out); ok = true; } catch (e) { /* mirror failed */ }
+    try { await idbSet('state', out); } catch (e) { if (!ok) toast('Speichern fehlgeschlagen'); }
+  }).catch(() => toast('Speichern fehlgeschlagen'));
+  return saveChain;
 }
 let saveT;
 const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(save, 350); };
@@ -108,10 +145,11 @@ async function deriveKey(pw, salt, iter) {
 }
 async function makeBackup(pw) {
   const head = { format: 'staerke-backup', v: 1, created: new Date().toISOString(), schema: SCHEMA };
-  if (!pw) return JSON.stringify(Object.assign(head, { enc: null, state: S }));
+  const st = Object.assign({}, S, { _bpw: undefined }); // never put the saved backup password into a backup
+  if (!pw) return JSON.stringify(Object.assign(head, { enc: null, state: st }));
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(pw, salt, ITER);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(S)));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(st)));
   return JSON.stringify(Object.assign(head, { enc: 'AES-GCM-256', kdf: 'PBKDF2-SHA256', iter: ITER, salt: b64(salt), iv: b64(iv), data: b64(ct) }));
 }
 async function openBackup(f, pw) {
@@ -119,7 +157,8 @@ async function openBackup(f, pw) {
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(f.iv) }, key, unb64(f.data));
   return JSON.parse(new TextDecoder().decode(pt));
 }
-const savedPw = () => { try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
+// with the lock on, the remembered backup password lives inside the encrypted state
+const savedPw = () => { if (S && S._bpw) return S._bpw; try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
 const countOf = (st) => ({
   wo: (st.workouts || []).length,
   jr: Object.values(st.journal || {}).filter((j) => j && j.person && String(j.person).trim()).length,
@@ -239,6 +278,12 @@ let route = 'heute';
 let observers = [];
 function go(r) { if (location.hash !== '#' + r) location.hash = r; else render(); }
 function render() {
+  if (LOCKED) {
+    document.body.classList.add('immersive');
+    $('#view').innerHTML = vLock();
+    if (LOCK.bio && !bioTried) { bioTried = true; setTimeout(bioUnlock, 350); } // offer the fingerprint once per lock
+    return;
+  }
   if (!S) return; // still loading
   const h = (location.hash || '').replace('#', '');
   route = ROUTES.includes(h) ? h : 'heute';
@@ -696,9 +741,10 @@ function vMehr() {
     ['verlauf', 'Verlauf', 'Anspannung, Kraft, Wochen'],
     ['moment', 'Moment festhalten', 'Nach Wut oder Beinahe-Ausbruch'],
     ['plan', 'Plan & Werkzeuge', 'Phasen, Satz-Ritual, Notfallplan'],
-    ['einstellungen', 'Erinnerungen & Einstellungen', 'Uhrzeiten, Trainingstage, Backup'],
+    ['einstellungen', 'Erinnerungen & Einstellungen', 'Uhrzeiten, Trainingstage, Backup, App-Sperre'],
   ];
-  return `<h1>Mehr</h1><article class="card" style="padding:4px 18px"><ul class="list">${items.map(([h, t, s]) => `<li><a href="#${h}"><div><b>${t}</b><div class="tiny">${s}</div></div><span class="chev">›</span></a></li>`).join('')}</ul></article>`;
+  return `<h1>Mehr</h1><article class="card" style="padding:4px 18px"><ul class="list">${items.map(([h, t, s]) => `<li><a href="#${h}"><div><b>${t}</b><div class="tiny">${s}</div></div><span class="chev">›</span></a></li>`).join('')}</ul></article>
+    ${LOCK ? '<button class="btn ghost block" data-a="lockNow">Jetzt sperren</button>' : ''}`;
 }
 function vPlan() {
   return `
@@ -756,6 +802,22 @@ function vEinstellungen() {
     <label class="f" for="stdate">Beginn von Woche 1 <small>Bestimmt Woche und Phase. Aktuell: Woche ${weekNo()}.</small></label>
     <input type="date" id="stdate" value="${st.start}" data-f="start">
   </article>
+  <h2>App-Sperre</h2>
+  <article class="card">
+    ${LOCK ? `
+      <div class="kv">
+        <div><span>Status</span><b>an · PIN${LOCK.bio ? ' + Fingerabdruck' : ''}</b></div>
+        <div><span>Einträge auf dem Gerät</span><b>verschlüsselt ✓</b></div>
+      </div>
+      <label class="f">Sperren, wenn die App so lange im Hintergrund war</label>
+      <div class="chips">${[[0, 'sofort'], [1, '1 Min.'], [5, '5 Min.'], [15, '15 Min.']].map(([v, l]) => `<button class="chip ${LOCK.timeout === v ? 'on' : ''}" data-a="lockTimeout" data-v="${v}">${l}</button>`).join('')}</div>
+      <p class="tiny mt">Während eines Trainings frühestens nach 30 Min., damit du nicht vor jedem Satz entsperren musst. Während einer Meditation nie.</p>
+      ${BIO_AVAIL ? (LOCK.bio ? '<button class="btn ghost block mt" data-a="lockBioRemove">Fingerabdruck entfernen</button>' : '<button class="btn block mt" data-a="lockBioAdd">Fingerabdruck einrichten</button>') : '<p class="tiny mt">Fingerabdruck ist in diesem Browser nicht verfügbar.</p>'}
+      <button class="btn ghost block mt" data-a="lockChange">PIN ändern</button>
+      <button class="link" data-a="lockOff">App-Sperre ausschalten</button>`
+    : `<p class="small">Schützt dein Tagebuch, wenn jemand anderes dein Handy in der Hand hat: Beim Öffnen fragt die App nach PIN${BIO_AVAIL ? ' oder Fingerabdruck' : ''}, und alle Einträge werden auf dem Gerät verschlüsselt.</p>
+      <button class="btn block" data-a="lockSetup">App-Sperre einrichten</button>`}
+  </article>
   <h2>Datensicherheit</h2>
   <article class="card">
     <p class="small">Alle Einträge liegen nur auf diesem Handy, nirgends sonst. Löschst du die App oder wechselst das Handy, sind sie ohne Backup weg.</p>
@@ -785,7 +847,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 2</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 3</p>`;
 }
 
 // ---------- views registry ----------
@@ -900,10 +962,13 @@ const ACT = {
     const a = $('#pw1').value, b = $('#pw2').value, err = $('#pwerr');
     if (a.length < 8) { err.textContent = 'Bitte mindestens 8 Zeichen.'; return; }
     if (a !== b) { err.textContent = 'Die beiden Passwörter sind verschieden.'; return; }
-    if ($('#pwkeep').checked) { try { localStorage.setItem(PW_KEY, a); } catch (e) { /* ignore */ } }
+    if ($('#pwkeep').checked) {
+      if (LOCK) { S._bpw = a; save(); } // encrypted together with the entries
+      else { try { localStorage.setItem(PW_KEY, a); } catch (e) { /* ignore */ } }
+    }
     buildBackup(a);
   },
-  pwForget: (d, el) => arm(el, 'Tippe nochmal: Passwort vergessen?', () => { try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } toast('Beim nächsten Backup legst du ein neues fest'); render(); }),
+  pwForget: (d, el) => arm(el, 'Tippe nochmal: Passwort vergessen?', () => { delete S._bpw; save(); try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } toast('Beim nächsten Backup legst du ein neues fest'); render(); }),
   shareBackup: async () => {
     if (!BK) return;
     try {
@@ -931,17 +996,41 @@ const ACT = {
   impReplace: (d, el) => arm(el, 'Tippe nochmal: wirklich ersetzen?', () => applyImport(normalize(IMP.state), 'Ersetzt')),
   undoImport: async () => {
     try {
-      const prev = parse(await idbGet('undo'));
+      const prev = await decStore(await idbGet('undo'));
       if (!prev) { toast('Nichts zum Rückgängigmachen'); return; }
       S = normalize(prev); save(); await idbDel('undo'); hasUndo = false; toast('Import rückgängig gemacht'); render();
     } catch (e) { toast('Rückgängig fehlgeschlagen'); }
   },
   sheetClose: () => closeSheet(),
   reload: () => location.reload(),
-  wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', async () => {
-    try { localStorage.removeItem(KEY); await idbDel('state'); await idbDel('undo'); } catch (e) { /* ignore */ }
-    S = normalize(null); save(); toast('Gelöscht'); go('heute');
-  }),
+  wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', wipeAll),
+  // --- app lock ---
+  lockSetup: () => {
+    const fresh = S.settings.lastExport && diffDays(S.settings.lastExport, today()) <= 7;
+    sheet(`<h3>App-Sperre einrichten</h3>
+      <p class="small">Beim Öffnen fragt die App nach deiner PIN${BIO_AVAIL ? ' oder deinem Fingerabdruck' : ''}. Zusätzlich werden alle Einträge <b>auf dem Gerät verschlüsselt</b>.</p>
+      <p class="small"><b>Wichtig:</b> Vergisst du die PIN, lassen sich die Einträge auf diesem Gerät nicht mehr öffnen, auch nicht von mir. Dann hilft nur ein Backup.</p>
+      ${fresh ? `<p class="tiny">Letztes Backup: ${ago(S.settings.lastExport)} ✓</p>` : '<p class="tiny" style="color:#c2453a">Dein letztes Backup ist älter als eine Woche oder fehlt. Am besten vorher eins erstellen.</p>'}
+      <div class="sheet-acts col">
+        ${fresh ? '' : '<button class="btn" data-a="backup">Erst Backup erstellen</button>'}
+        <button class="btn ${fresh ? '' : 'ghost'}" data-a="lockPin">${fresh ? 'PIN festlegen' : 'Trotzdem weiter'}</button>
+        <button class="link" data-a="sheetClose">Abbrechen</button>
+      </div>`);
+  },
+  lockPin: () => padSheet('PIN festlegen', 'set1', async (pin) => { await enableLock(pin); afterEnable(); }),
+  lockBioAdd: () => bioAdd(),
+  lockBioRemove: (d, el) => arm(el, 'Tippe nochmal: entfernen?', async () => { LOCK.bio = null; try { await idbDel('devkey'); } catch (e) { /* ignore */ } await persistLock(); toast('Fingerabdruck entfernt'); render(); }),
+  lockChange: () => padSheet('Aktuelle PIN', 'verify', () => padSheet('Neue PIN', 'set1', async (pin) => { await setPinWrap(pin); await persistLock(); closeSheet(); toast('PIN geändert'); render(); })),
+  lockOff: () => padSheet('PIN zum Ausschalten', 'verify', async () => { await disableLock(); closeSheet(); toast('App-Sperre ausgeschaltet'); render(); }),
+  lockTimeout: (d) => { LOCK.timeout = Number(d.v); persistLock(); render(); },
+  lockNow: () => lockNow(),
+  pk: (d) => padPress(d.v),
+  pdel: () => { if (PAD && !PAD.busy) { PAD.buf = PAD.buf.slice(0, -1); drawPad(); } },
+  pok: () => padSubmit(),
+  bio: () => bioUnlock(),
+  pinForgot: () => sheet(`<h3>PIN vergessen?</h3>
+    <p class="small">Ohne PIN lassen sich die Einträge auf diesem Gerät nicht entschlüsseln. Du kannst die App zurücksetzen und danach dein letztes Backup laden: Mehr → Einstellungen → „Backup laden“.</p>
+    <div class="sheet-acts col"><button class="btn danger" data-a="wipe">App zurücksetzen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`),
 };
 ACT.export = ACT.backup; // old button name
 
@@ -996,7 +1085,7 @@ function showImport(st) {
     <div class="sheet-acts col"><button class="btn" data-a="impMerge">Zusammenführen</button><button class="btn ghost" data-a="impReplace">Komplett ersetzen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`);
 }
 async function applyImport(next, msg) {
-  try { await idbSet('undo', JSON.stringify(S)); hasUndo = true; } catch (e) { /* undo not available */ }
+  try { await idbSet('undo', await encStore(JSON.stringify(S), Date.now())); hasUndo = true; } catch (e) { /* undo not available */ }
   // the imported file itself is a backup: count its date as the last backup
   const made = IMP && IMP.file && IMP.file.created ? dkey(new Date(IMP.file.created)) : null;
   if (made && (!next.settings.lastExport || made > next.settings.lastExport)) next.settings.lastExport = made;
@@ -1008,7 +1097,215 @@ function sheet(html) {
   el.hidden = false;
   const inp = el.querySelector('input[type=password]'); if (inp) setTimeout(() => inp.focus(), 60);
 }
-function closeSheet() { const el = $('#sheet'); el.hidden = true; el.innerHTML = ''; }
+function closeSheet() { const el = $('#sheet'); el.hidden = true; el.innerHTML = ''; if (PAD && PAD.inSheet) PAD = null; }
+
+async function wipeAll() {
+  try {
+    localStorage.removeItem(KEY); localStorage.removeItem(LOCK_KEY); localStorage.removeItem(FAIL_KEY); localStorage.removeItem(PW_KEY);
+    await idbDel('state'); await idbDel('undo'); await idbDel('lock'); await idbDel('devkey');
+  } catch (e) { /* ignore */ }
+  LOCK = null; DK = null; LOCKED = false; PAD = null; hasUndo = false;
+  S = normalize(null); save(); closeSheet(); toast('Gelöscht'); go('heute');
+}
+
+// ---------- app lock ----------
+const PIN_ITER = 600000;
+const FAIL_KEY = 'sv-lock-fail';
+const PRF_SALT = te('staerke-prf-v1');
+let BIO_AVAIL = false;
+let PAD = null;      // { mode: 'unlock'|'verify'|'set1'|'set2', buf, first, onOk, busy, msg, inSheet }
+let hiddenAt = 0;
+let bioTried = false;
+
+async function wrapDK(kek) {
+  const raw = await crypto.subtle.exportKey('raw', DK);
+  const iv = rnd(12);
+  return { iv: b64(iv), data: b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kek, raw)) };
+}
+async function unwrapDK(kek, w) {
+  const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(w.iv) }, kek, unb64(w.data));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+}
+async function persistLock() {
+  try { await idbSet('lock', LOCK); } catch (e) { /* ignore */ }
+  try { localStorage.setItem(LOCK_KEY, JSON.stringify(LOCK)); } catch (e) { /* ignore */ }
+}
+async function setPinWrap(pin) {
+  const salt = rnd(16);
+  const kek = await deriveKey(pin, salt, PIN_ITER);
+  Object.assign(LOCK, { pinLen: pin.length, pinSalt: b64(salt), pinIter: PIN_ITER, pinWrap: await wrapDK(kek) });
+}
+async function enableLock(pin) {
+  DK = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  LOCK = { v: 1, timeout: 5, bio: null };
+  await setPinWrap(pin);
+  // move the remembered backup password into the encrypted state
+  const pw = (() => { try { return localStorage.getItem(PW_KEY); } catch (e) { return null; } })();
+  if (pw) { S._bpw = pw; try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } }
+  try { await idbDel('undo'); } catch (e) { /* ignore */ } hasUndo = false; // old plaintext snapshot
+  await persistLock();
+  await save();
+}
+function afterEnable() {
+  if (BIO_AVAIL) {
+    sheet(`<h3>App-Sperre ist an ✓</h3><p class="small">Auch mit Fingerabdruck entsperren? Das geht schneller als die PIN. Die PIN bleibt als Ersatz.</p>
+      <div class="sheet-acts col"><button class="btn" data-a="lockBioAdd">Fingerabdruck einrichten</button><button class="link" data-a="sheetClose">Nur PIN</button></div>`);
+  } else { closeSheet(); toast('App-Sperre ist an'); }
+  render();
+}
+async function disableLock() {
+  LOCK = null;
+  try { await idbDel('lock'); await idbDel('devkey'); await idbDel('undo'); localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ }
+  hasUndo = false;
+  await save(); // writes the state unencrypted again
+  DK = null;
+}
+async function lockNow() {
+  if (!LOCK || LOCKED) return;
+  await save();
+  S = null; DK = null; LOCKED = true; bioTried = false;
+  REST = null; tickRest(); closeSheet();
+  render();
+}
+async function finishUnlock(dk) {
+  DK = dk;
+  const { raw } = await readRaw();
+  S = normalize(await decStore(raw));
+  LOCKED = false; PAD = null;
+  try { localStorage.removeItem(FAIL_KEY); } catch (e) { /* ignore */ }
+  render();
+}
+
+// brute-force brake: after 5 wrong PINs wait 30 s, doubling up to 15 min
+function fails() { try { return JSON.parse(localStorage.getItem(FAIL_KEY)) || { n: 0, until: 0 }; } catch (e) { return { n: 0, until: 0 }; } }
+function registerFail() {
+  const f = fails(); f.n++;
+  if (f.n >= 5) f.until = Date.now() + Math.min(15 * 60e3, 30e3 * 2 ** (f.n - 5));
+  try { localStorage.setItem(FAIL_KEY, JSON.stringify(f)); } catch (e) { /* ignore */ }
+}
+function waitLeft() { return Math.max(0, Math.ceil((fails().until - Date.now()) / 1000)); }
+
+// --- PIN pad ---
+function padHTML() {
+  const p = PAD, len = p.mode === 'unlock' || p.mode === 'verify' ? LOCK.pinLen : Math.max(4, p.buf.length);
+  const dots = Array.from({ length: len }, (_, i) => `<i class="${i < p.buf.length ? 'on' : ''}"></i>`).join('');
+  const left = p.mode === 'unlock' && LOCK.bio ? '<button class="pk fp" data-a="bio" aria-label="Mit Fingerabdruck entsperren"><svg viewBox="0 0 24 24"><path d="M12 11v3m-3.5-3.5a3.5 3.5 0 0 1 7 0V14a7 7 0 0 1-1 3.6M6 10.5a6 6 0 0 1 12 0v2M8.5 14v.5a8 8 0 0 0 1.4 4.5M12 17.5v2"/></svg></button>' : '<span></span>';
+  return `<div class="pin-dots">${dots}</div><p class="pin-msg" id="pinmsg">${esc(p.msg || '')}</p>
+    <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button class="pk" data-a="pk" data-v="${n}">${n}</button>`).join('')}
+      ${left}<button class="pk" data-a="pk" data-v="0">0</button><button class="pk del" data-a="pdel" aria-label="Löschen">⌫</button></div>
+    ${p.mode === 'set1' || p.mode === 'set2' ? `<button class="btn block mt" data-a="pok" ${p.buf.length < 4 ? 'disabled' : ''}>${p.mode === 'set1' ? 'Weiter' : 'Bestätigen'}</button>` : ''}`;
+}
+function drawPad() { const el = $('#padwrap'); if (el && PAD) el.innerHTML = padHTML(); }
+function setPadMsg(m) { if (PAD) PAD.msg = m; const el = $('#pinmsg'); if (el) el.textContent = m; }
+function padSheet(title, mode, onOk) {
+  PAD = { mode, buf: '', first: '', onOk, busy: false, inSheet: true, msg: mode === 'set1' ? '4 bis 8 Ziffern' : '' };
+  sheet(`<h3 class="center">${title}</h3><div id="padwrap" class="padwrap"></div><button class="link" data-a="sheetClose" style="width:100%;justify-content:center">Abbrechen</button>`);
+  drawPad();
+}
+function padPress(v) {
+  const p = PAD; if (!p || p.busy) return;
+  if ((p.mode === 'unlock' || p.mode === 'verify') && waitLeft()) { setPadMsg(`Zu viele Versuche. Warte ${waitLeft()} s.`); return; }
+  if (p.buf.length >= 8) return;
+  p.buf += v; buzz(8);
+  if (p.mode === 'set1' || p.mode === 'set2') p.msg = p.mode === 'set1' ? '4 bis 8 Ziffern' : 'Zur Bestätigung noch einmal';
+  drawPad();
+  if ((p.mode === 'unlock' || p.mode === 'verify') && p.buf.length === LOCK.pinLen) padSubmit();
+}
+async function padSubmit() {
+  const p = PAD; if (!p || p.busy) return;
+  if (p.mode === 'set1') {
+    if (p.buf.length < 4) { setPadMsg('Mindestens 4 Ziffern'); return; }
+    p.first = p.buf; p.buf = ''; p.mode = 'set2'; p.msg = 'Zur Bestätigung noch einmal'; drawPad(); return;
+  }
+  if (p.mode === 'set2') {
+    if (p.buf !== p.first) { p.mode = 'set1'; p.buf = ''; p.first = ''; p.msg = 'Stimmt nicht überein. Bitte neu eingeben.'; buzz([60, 40, 60]); drawPad(); return; }
+    p.busy = true; setPadMsg('Speichere …');
+    try { await p.onOk(p.buf); } catch (e) { p.busy = false; setPadMsg('Fehlgeschlagen: ' + (e && e.message)); }
+    return;
+  }
+  // unlock / verify
+  p.busy = true; setPadMsg('Prüfe …');
+  try {
+    const kek = await deriveKey(p.buf, unb64(LOCK.pinSalt), LOCK.pinIter);
+    const dk = await unwrapDK(kek, LOCK.pinWrap);
+    try { localStorage.removeItem(FAIL_KEY); } catch (e) { /* ignore */ }
+    if (p.mode === 'unlock') await finishUnlock(dk);
+    else { p.busy = false; await p.onOk(dk); }
+  } catch (e) {
+    registerFail(); buzz([60, 40, 60]);
+    p.busy = false; p.buf = '';
+    p.msg = waitLeft() ? `Falsche PIN. Warte ${waitLeft()} s.` : `Falsche PIN${fails().n >= 3 ? ` (${fails().n}. Versuch)` : ''}`;
+    drawPad();
+  }
+}
+
+// --- fingerprint (WebAuthn, platform authenticator with user verification) ---
+async function bioGet(credId) {
+  const a = await navigator.credentials.get({ publicKey: {
+    challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: unb64(credId) }],
+    userVerification: 'required', timeout: 60000, extensions: { prf: { eval: { first: PRF_SALT } } },
+  } });
+  const ext = a.getClientExtensionResults ? a.getClientExtensionResults() : {};
+  return { prf: ext.prf && ext.prf.results && ext.prf.results.first };
+}
+async function prfKEK(buf) {
+  const base = await crypto.subtle.importKey('raw', buf, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(16), info: te('staerke-dk-wrap') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function bioAdd() {
+  sheet('<h3>Fingerabdruck einrichten</h3><p class="small muted">Bestätige gleich mit deinem Fingerabdruck. Je nach Handy wirst du zweimal gefragt.</p>');
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: rnd(32), rp: { name: 'Stärke & Verbindung' },
+      user: { id: rnd(16), name: 'Stärke & Verbindung', displayName: 'Stärke & Verbindung' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      timeout: 60000, extensions: { prf: { eval: { first: PRF_SALT } } },
+    } });
+    const credId = b64(cred.rawId);
+    const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+    let prf = ext.prf && ext.prf.results && ext.prf.results.first;
+    if (!prf && ext.prf && ext.prf.enabled) { try { prf = (await bioGet(credId)).prf; } catch (e) { /* fall back below */ } }
+    let mode, kek;
+    if (prf) { mode = 'prf'; kek = await prfKEK(prf); } // key comes from the authenticator itself
+    else { // fallback: a non-extractable device key, released only after a successful fingerprint check
+      mode = 'device';
+      kek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      await idbSet('devkey', kek);
+    }
+    LOCK.bio = { credId, mode, wrap: await wrapDK(kek) };
+    await persistLock();
+    closeSheet(); toast('Fingerabdruck eingerichtet'); render();
+  } catch (e) {
+    sheet(`<h3>Hat nicht geklappt</h3><p class="small">${e && e.name === 'NotAllowedError' ? 'Abgebrochen oder abgelehnt.' : esc((e && e.message) || 'Unbekannter Fehler')}</p><p class="tiny">Die PIN funktioniert weiterhin.</p>
+      <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Schließen</button><button class="btn" data-a="lockBioAdd">Nochmal</button></div>`);
+  }
+}
+async function bioUnlock() {
+  if (!LOCK || !LOCK.bio || !PAD || PAD.busy) return;
+  PAD.busy = true; setPadMsg('Fingerabdruck …');
+  try {
+    const r = await bioGet(LOCK.bio.credId);
+    let kek;
+    if (LOCK.bio.mode === 'prf') { if (!r.prf) throw new Error('prf'); kek = await prfKEK(r.prf); }
+    else { kek = await idbGet('devkey'); if (!kek) throw new Error('nokey'); }
+    const dk = await unwrapDK(kek, LOCK.bio.wrap);
+    PAD.busy = false;
+    await finishUnlock(dk);
+  } catch (e) {
+    if (PAD) PAD.busy = false;
+    setPadMsg(e && e.name === 'NotAllowedError' ? 'Abgebrochen. PIN eingeben oder Fingerabdruck antippen.' : 'Fingerabdruck hat nicht geklappt. Bitte PIN nutzen.');
+  }
+}
+function vLock() {
+  if (!PAD || PAD.inSheet) PAD = { mode: 'unlock', buf: '', busy: false, msg: waitLeft() ? `Zu viele Versuche. Warte ${waitLeft()} s.` : '' };
+  return `<div class="night lock"><div class="night-in">
+    <div class="lock-top"><img src="icon.svg" alt="" class="lock-icon"><h1>Gesperrt</h1><p class="muted small">PIN eingeben${LOCK.bio ? ' oder Fingerabdruck' : ''}</p></div>
+    <div id="padwrap" class="padwrap">${padHTML()}</div>
+    <button class="link" data-a="pinForgot" style="justify-content:center">PIN vergessen?</button>
+  </div></div>`;
+}
+const lockTimeoutMs = () => { const m = LOCK ? LOCK.timeout : 5; return (S && S.active ? Math.max(m, 30) : m) * 60e3; };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-a]');
   if (!el) return;
@@ -1042,16 +1339,25 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'ipw') ACT.impPw();
   if (e.key === 'Enter' && e.target.id === 'pw2') ACT.pwSet();
   if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet();
+  if (PAD && !(e.target.matches && e.target.matches('input, textarea'))) {
+    if (/^[0-9]$/.test(e.key)) padPress(e.key);
+    else if (e.key === 'Backspace') ACT.pdel();
+    else if (e.key === 'Enter') padSubmit();
+  }
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    // auto-lock after the chosen time in the background (never during a running meditation)
+    if (LOCK && !LOCKED && hiddenAt && !MED && Date.now() - hiddenAt >= lockTimeoutMs()) { hiddenAt = 0; lockNow(); return; }
+    hiddenAt = 0;
     if (MED && !MED.paused) { keepAwake(true); medTick(); }
-    if (route === 'heute') render();
-  } else { save(); }
+    if (route === 'heute' || LOCKED) render();
+  } else { hiddenAt = Date.now(); save(); }
 });
 
 // ---------- boot ----------
 (async () => {
+  try { BIO_AVAIL = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { BIO_AVAIL = false; }
   await load();
   try { hasUndo = !!(await idbGet('undo')); } catch (e) { /* ignore */ }
   render();

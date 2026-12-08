@@ -567,10 +567,10 @@ function vHeute() {
 
   const g = randomGem(t);
   return `
+  ${motivCard()}
   <p class="muted small" style="margin:0">${fmtDate(t)} · Woche ${w} · Phase ${ph}</p>
   <h1>${greet}</h1>
   <div style="height:8px"></div>
-  ${motivCard()}
   ${cards.join('')}
   <article class="card"><div class="row between"><h3>Anspannung gerade?</h3>${lastCheck ? `<span class="tiny">zuletzt ${esc(lastCheck.level)} · ${dkey(new Date(lastCheck.ts)) === t ? fmtTime(lastCheck.ts) : fmtShort(dkey(new Date(lastCheck.ts)))}</span>` : ''}</div>
     <p class="tiny" style="margin-bottom:10px">1 = völlig ruhig · 10 = kurz vorm Explodieren${todayChecks.length ? ` · heute ${todayChecks.length}× notiert` : ''}</p>
@@ -1521,8 +1521,9 @@ function motivCard() {
   if (!list.length) return '';
   if (motivPick == null || motivPick >= list.length) motivPick = Math.floor(Math.random() * list.length);
   const m = list[motivPick];
-  return `<button class="motiv" data-a="vwOpen" data-i="${motivPick}" aria-label="Motivationsbilder ansehen"><img data-mid="${esc(m.id)}" alt="">
-    ${m.cap ? `<span class="motiv-cap">${esc(m.cap)}</span>` : ''}${list.length > 1 ? `<span class="motiv-n">${list.length} Bilder</span>` : ''}</button>`;
+  return `<div class="motiv"><button class="motiv-tap" data-a="motivNext" aria-label="${list.length > 1 ? 'Anderes Bild zeigen' : 'Bild groß ansehen'}"><img data-mid="${esc(m.id)}" alt="">
+    ${m.cap ? `<span class="motiv-cap">${esc(m.cap)}</span>` : ''}</button>
+    <button class="motiv-n" data-a="vwOpen" data-i="${motivPick}" aria-label="Groß ansehen">${list.length > 1 ? `${motivPick + 1}/${list.length}` : ''}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>`;
 }
 function vBilder() {
   const list = imgs();
@@ -2093,7 +2094,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 11</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 12</p>`;
 }
 
 // ---------- views registry ----------
@@ -2181,6 +2182,13 @@ const ACT = {
   audDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } render(); }),
   imgDel: (d, el) => arm(el, 'Nochmal tippen', async () => { try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); } motivPick = null; render(); }),
   vwOpen: (d) => openViewer(Number(d.i) || 0),
+  // another uploaded picture, random but never the same one twice in a row
+  motivNext: () => {
+    const n = imgs().length;
+    if (n < 2) { openViewer(motivPick || 0); return; }
+    let k = Math.floor(Math.random() * (n - 1)); if (k >= motivPick) k++;
+    motivPick = k; render();
+  },
   vwStep: (d) => vwGo(Number(d.v) < 0 ? -1 : 1),
   vwClose: () => closeViewer(),
   exPick: () => { NX = { name: '', type: 'kg' }; sheet(exPickHTML()); },

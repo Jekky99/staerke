@@ -388,3 +388,9 @@ input[type=password]:focus { outline: none; border-color: var(--accent); }
   .breath-ring::before, .rest .orb { animation: none; transform: scale(.85); }
   .med-ring .fg { transition: none; }
 }
+
+.pwshow { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; color: var(--muted); }
+.pwshow input { width: 18px; height: 18px; }
+body.resting main { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 120px); }
+.jpick-chip { position: relative; overflow: hidden; }
+.jpick-chip input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0; border: 0; cursor: pointer; }

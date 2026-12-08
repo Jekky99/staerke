@@ -34,7 +34,7 @@ const DEF = () => ({
     times: { med: '07:00', train: '17:30', check: '13:00', journal: '21:00', review: '18:00' },
     lastExport: null,
   },
-  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false,
+  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null,
 });
 let S;
 const SCHEMA = 2;
@@ -255,11 +255,13 @@ async function openBackup(f, pw) {
 const savedPw = () => { if (S && S._bpw) return S._bpw; try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
 const jFilled = (j) => !!j && (J_TEXT.some((k) => str(j[k]).trim()) || (Array.isArray(j.alt) && j.alt.some((a) => str(a).trim())) || j.step != null);
 const countOf = (st) => ({
+  ch: (st.checks || []).length, tr: (st.triggers || []).length, rv: Object.keys(st.reviews || {}).length,
   wo: (st.workouts || []).length,
   jr: Object.values(st.journal || {}).filter(jFilled).length,
   md: (st.meditations || []).length,
 });
-const countTxt = (c) => `${c.wo} ${c.wo === 1 ? 'Training' : 'Trainings'}, ${c.jr} Tagebuch-${c.jr === 1 ? 'Eintrag' : 'Einträge'}, ${c.md} ${c.md === 1 ? 'Meditation' : 'Meditationen'}`;
+const countTxt = (c) => `${c.wo} ${c.wo === 1 ? 'Training' : 'Trainings'}, ${c.jr} Tagebuch-${c.jr === 1 ? 'Eintrag' : 'Einträge'}, ${c.md} ${c.md === 1 ? 'Meditation' : 'Meditationen'}`
+  + (c.ch || c.tr || c.rv ? `, ${c.ch} Anspannungs-${c.ch === 1 ? 'Wert' : 'Werte'}, ${c.tr} ${c.tr === 1 ? 'Moment' : 'Momente'}, ${c.rv} ${c.rv === 1 ? 'Rückblick' : 'Rückblicke'}` : '');
 
 // Merge an imported state into the current one without losing anything.
 function mergeState(cur, inc) {
@@ -268,7 +270,7 @@ function mergeState(cur, inc) {
   const union = (x, y, key) => { const m = new Map(); x.concat(y).forEach((it) => { const k = key(it); if (!m.has(k)) m.set(k, it); }); return [...m.values()]; };
   const ts = (k) => (p, q) => (p[k] || 0) - (q[k] || 0);
   // deleted trainings stay deleted; an edited copy wins over the unedited one
-  out.deleted = [...new Set(cur.deleted.concat(inc.deleted))];
+  out.deleted = [...new Set((cur.deleted || []).concat(inc.deleted || []))];
   const wm = new Map();
   cur.workouts.concat(inc.workouts).forEach((w) => { const k = woKey(w), o = wm.get(k); if (!o || (w.edited || 0) > (o.edited || 0)) wm.set(k, w); });
   out.workouts = [...wm.values()].filter((w) => !out.deleted.includes(woKey(w))).sort(ts('startedAt'));
@@ -368,6 +370,10 @@ const RIR = { 1: '3–4', 2: '2–3', 3: '1–2' };
 const weekNo = (d = today()) => Math.max(1, Math.floor(diffDays(monday(S.settings.start), monday(d)) / 7) + 1);
 const phaseOf = (w) => (w <= 4 ? 1 : w <= 12 ? 2 : 3);
 const PHASE_NAME = { 1: 'Wiedereinstieg', 2: 'Aufbau', 3: 'Kraft' };
+const PHASE_INFO = {
+  2: 'Ab jetzt Langhantel-Kniebeuge statt Goblet. Grundübungen schwerer mit 5–8 Wiederholungen und 2–3 Wiederholungen Reserve. Das Startgewicht für die Langhantel schlägt die App aus deiner Goblet-Kniebeuge vor.',
+  3: 'Kraftphase: wenige, schwere Wiederholungen (3–6) mit 1–2 Reserve. Alle 6–8 Wochen eine leichte Woche einlegen.',
+};
 const dayList = (day, ph) => (day === 'A' ? [ph === 1 ? 'goblet' : 'squat', 'bench', 'row', 'rdl', 'deadbug'] : ['trapbar', 'ohp', 'latpull', 'lunge', 'farmer']);
 const target = (id, ph) => { const [sets, lo, hi] = TARGETS[EX[id].kind][ph]; return { sets, lo, hi, rir: RIR[ph] }; };
 const repUnit = (id) => EX[id].repUnit || 'Wdh.';
@@ -382,21 +388,35 @@ function lastSets(id) {
   }
   return null;
 }
+const roundInc = (kg, inc) => Math.max(inc || 1, Math.round(kg / (inc || 1)) * (inc || 1));
+const PAUSE_DAYS = 10;
+const daysSinceTraining = () => { const l = S.workouts[S.workouts.length - 1]; return l ? diffDays(l.date, today()) : null; };
 function suggest(id, ph) {
   const ex = EX[id], t = target(id, ph), last = lastSets(id);
-  if (!last) return { kg: null, reps: t.lo, note: 'Erstes Mal: leicht starten und das Gewicht herantasten.' };
+  if (!last && id === 'squat') {
+    const g = lastSets('goblet');
+    if (g) {
+      const gk = Math.max(...g.sets.map((x) => Number(x.kg) || 0));
+      const kg = Math.max(20, roundInc(gk * 1.5, 2.5));
+      return { kg, reps: t.lo, note: `Erstes Mal mit Langhantel. Startvorschlag aus deiner Goblet-Kniebeuge (${num(gk)} kg): <b>${num(kg)} kg</b>. Vorher mit leerer Stange (20 kg) aufwärmen.`, prev: `Erstes Mal mit Langhantel (Goblet zuletzt ${num(gk)} kg). Vorher mit leerer Stange (20 kg) aufwärmen.` };
+    }
+  }
+  if (!last) return { kg: null, reps: t.lo, note: ex.bw ? 'Erstes Mal: sauber und langsam ausführen, Wiederholungen herantasten.' : 'Erstes Mal: leicht starten und das Gewicht herantasten.' };
   const kg = Math.max(...last.sets.map((s) => Number(s.kg) || 0));
   const reps = last.sets.map((s) => s.reps);
   const allTop = last.sets.length >= t.sets && last.sets.every((s) => Number(s.reps) >= t.hi);
   const lastTxt = ex.bw ? reps.join(' / ') : `${num(kg)} ${ex.unit} × ${reps.join(' / ')}`;
-  if (allTop && !ex.bw) return { kg: kg + ex.inc, reps: t.lo, note: `Letztes Mal ${lastTxt}. Alle Sätze geschafft: <b>heute +${num(ex.inc)} kg</b>.` };
-  if (allTop && ex.bw) return { kg: null, reps: t.hi, note: `Letztes Mal ${lastTxt}. Alles geschafft: langsamer ausführen oder +2 Wdh.` };
-  return { kg: ex.bw ? null : kg, reps: Math.min(t.hi, Math.max(t.lo, Number(reps[0]) || t.lo)), note: `Letztes Mal ${lastTxt}.` };
+  if (allTop && !ex.bw) return { kg: kg + ex.inc, reps: t.lo, note: `Letztes Mal ${lastTxt}. Alle Sätze geschafft: <b>heute +${num(ex.inc)} kg</b>.`, prev: `Letztes Mal ${lastTxt}.` };
+  if (allTop && ex.bw) return { kg: null, reps: Math.max(...reps.map((r) => Number(r) || 0)) + 2, note: `Letztes Mal ${lastTxt}. Alles geschafft: <b>heute +2 Wdh.</b> oder langsamer ausführen.` };
+  return { kg: ex.bw ? null : kg, reps: Math.min(t.hi, Math.max(t.lo, Number(reps[0]) || t.lo)), note: `Letztes Mal ${lastTxt}.`, prev: `Letztes Mal ${lastTxt}.` };
 }
 function startWorkout(day, before) {
   const w = weekNo(), ph = phaseOf(w), ids = dayList(day, ph), sets = {}, notes = {};
+  const gap = daysSinceTraining(), easy = gap != null && gap >= PAUSE_DAYS;
   ids.forEach((id) => {
     const s = suggest(id, ph), t = target(id, ph);
+    // after a long break: about 10 % lighter
+    if (easy && s.kg) { s.kg = roundInc(s.kg * 0.9, EX[id].inc); s.note = `Nach ${gap} Tagen Pause heute etwa 10 % leichter: <b>${num(s.kg)} ${EX[id].unit}</b>. ${s.prev || ''}`; }
     notes[id] = s.note;
     sets[id] = Array.from({ length: t.sets }, () => ({ kg: s.kg, reps: s.reps, done: false }));
   });
@@ -410,6 +430,7 @@ const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'ruhe', tagebuch: '
 let route = 'heute', lastRoute = null;
 const ENTER = {
   tagebuch: () => { jDate = today(); jStep = 0; },
+  meditation: () => { if (!MED) MEDSEL = {}; },
   rueckblick: () => { rvWeek = null; rvWeek = reviewWeek(); },
 };
 let observers = [];
@@ -477,6 +498,8 @@ function vHeute() {
     cards.push(`<article class="card soft"><h3>Willkommen</h3><p class="small">${weekNo() === 1 ? 'Woche 1 läuft.' : `Woche ${weekNo()} läuft.`} Hier siehst du jeden Tag nur das, was gerade dran ist. Richte als Erstes die Erinnerungen ein, dann meldet sich die App von selbst.</p>
       <div class="row wrap"><a class="btn" href="#einstellungen">Erinnerungen einrichten</a><button class="link" data-a="welcomed">Später</button></div></article>`);
   }
+  const last = newestEntry(S), away = last ? Math.floor((Date.now() - last) / 864e5) : 0;
+  if (away >= 7) cards.push(`<article class="card soft"><h3>Schön, dass du wieder da bist</h3><p class="small" style="margin:0">${away} Tage Pause sind kein Rückschritt. Fang klein an: ein Anspannungs-Wert, fünf Minuten Meditation oder ein leichteres Training.</p></article>`);
   const oc = openCalm();
   if (oc) cards.push(`<article class="card"><div class="card-when">Ruhe-Moment um ${fmtTime(oc.ts)}</div><h3>Kurz festhalten, was passiert ist?</h3><p class="small muted">Zwei Minuten, ohne Urteil. Daraus lernst du deine Muster kennen.</p><div class="row"><a class="btn" href="#moment">Festhalten</a><button class="link" data-a="calmSkip" data-ts="${oc.ts}">Nicht nötig</button></div></article>`);
 
@@ -492,13 +515,25 @@ function vHeute() {
   if (S.active) cards.push(trainCard);
   else if (trainDone) done.push('Training');
   else if (trainDay) cards.push(trainCard);
+  else {
+    // a missed training day in the last 3 days, with no training since: offer to catch up today
+    for (let i = 1; i <= 3; i++) {
+      const d = addDays(t, -i);
+      if (d < S.settings.start) break;
+      if (S.workouts.some((x) => x.date >= d)) break;
+      if (S.settings.trainDays.includes(pdate(d).getDay())) {
+        cards.push(`<article class="card ${hr >= 12 && hr < 20 ? 'hi' : ''}"><div class="card-when">Training nachholen?</div><h3>${WDL[pdate(d).getDay()]} ist ausgefallen</h3><p class="small muted">Verpasst ist nicht verloren. Heute geht auch: Tag ${day}.</p><a class="btn ${hr >= 12 && hr < 20 ? 'light' : ''}" href="#training">Zum Training</a></article>`);
+        break;
+      }
+    }
+  }
   if (!MED && !medDone && hr >= 12) cards.push(medCard);
   if (jDone) done.push('Tagebuch'); else cards.push(jCard);
   if (reviewDue) cards.push(`<article class="card"><div class="card-when">Sonntag</div><h3>Wochenrückblick</h3><p class="small muted">Die Zahlen sind schon ausgefüllt. Du beantwortest nur 3 Fragen.</p><a class="btn" href="#rueckblick">Öffnen</a></article>`);
 
   const hasData = S.workouts.length + Object.keys(S.journal).length + S.meditations.length >= 3;
   const lastExp = S.settings.lastExport;
-  if (hasData && (!lastExp || diffDays(lastExp, t) >= 7)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">${lastExp ? `Letztes Backup: ${ago(lastExp)}.` : 'Noch kein Backup.'} Deine Einträge liegen nur auf diesem Handy. Ein Tipp, dann ab damit in Google Drive.</p><button class="btn" data-a="backup">Backup erstellen</button></article>`);
+  if (hasData && (lastExp ? diffDays(lastExp, t) >= 7 : diffDays(S.settings.start, t) >= 7)) cards.push(`<article class="card soft"><h3>Backup fällig</h3><p class="small">${lastExp ? `Letztes Backup: ${ago(lastExp)}.` : 'Noch kein Backup.'} Deine Einträge liegen nur auf diesem Handy. Ein Tipp, dann ab damit in Google Drive.</p><button class="btn" data-a="backup">Backup erstellen</button></article>`);
 
   const g = randomGem(t);
   return `
@@ -522,8 +557,11 @@ function vTraining() {
   const w = weekNo(), ph = phaseOf(w), day = dayOverride || nextDay(), other = day === 'A' ? 'B' : 'A';
   const ids = dayList(day, ph);
   const recent = S.workouts.slice(-6).reverse();
+  const gap = daysSinceTraining(), lastPh = S.workouts.length ? S.workouts[S.workouts.length - 1].phase : ph;
   return `
   ${lastSummary ? `<article class="card soft"><h3>Gespeichert ✓</h3><p class="small" style="margin:0">${lastSummary}</p></article>` : ''}
+  ${!lastSummary && gap != null && gap >= PAUSE_DAYS ? `<article class="card soft"><h3>Schön, dass du wieder da bist</h3><p class="small" style="margin:0">Dein letztes Training war vor ${gap} Tagen. Die Vorschläge sind heute etwa 10 % leichter, damit du sauber wieder reinkommst. Nächstes Mal geht es normal weiter.</p></article>` : ''}
+  ${!lastSummary && ph > lastPh ? `<article class="card hi"><div class="card-when">Neue Phase</div><h3>Phase ${ph}: ${PHASE_NAME[ph]}</h3><p class="small" style="margin:0">${PHASE_INFO[ph]}</p></article>` : ''}
   <p class="muted small" style="margin:0">Woche ${w} · Phase ${ph}: ${PHASE_NAME[ph]}</p>
   <h1>Tag ${day}</h1>
   <p class="lead small">${ph === 1 ? 'Technik vor Gewicht. Jeder Satz endet mit 3–4 Wiederholungen Reserve.' : ph === 2 ? 'Grundübungen schwerer, Hilfsübungen im Volumen. 2–3 Wiederholungen Reserve.' : 'Kraftphase: wenige, schwere Wiederholungen. Alle 6–8 Wochen eine leichte Woche.'}</p>
@@ -619,13 +657,15 @@ function vFinish() {
 let REST = null;
 function startRest(sec) {
   REST = { end: Date.now() + sec * 1000, start: Date.now() };
+  document.body.classList.add('resting');
+  setTimeout(() => { const n = document.querySelector('.set:not(.is-done)'); if (n) n.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 60);
   clearInterval(startRest.iv);
   startRest.iv = setInterval(tickRest, 250);
   tickRest();
 }
 function tickRest() {
   const el = $('#rest');
-  if (!REST) { el.hidden = true; clearInterval(startRest.iv); return; }
+  if (!REST) { el.hidden = true; clearInterval(startRest.iv); document.body.classList.remove('resting'); return; }
   const left = Math.ceil((REST.end - Date.now()) / 1000);
   const el2 = ((Date.now() - REST.start) / 1000) % 9;
   const cue = left <= 0 ? 'Bereit für den nächsten Satz' : (Date.now() - REST.start) > 27000 ? 'Locker bleiben, durch die Nase atmen' : el2 < 2 ? 'Einatmen' : el2 < 3 ? 'Nachatmen' : 'Lang ausatmen';
@@ -643,10 +683,12 @@ const MODES = {
   body: { name: 'Bodyscan', text: 'Wandere mit der Aufmerksamkeit langsam von den Füßen bis zum Kopf. Nichts verändern, nur wahrnehmen: Wärme, Druck, Anspannung. Bleib etwas länger bei Kiefer, Schultern und Bauch. Dort zeigt sich Wut zuerst.' },
 };
 let MED = null;
+let MEDSEL = {}; // choice for this session; the saved default stays
 let medDoneInfo = null;
 function vMeditation() {
   if (MED) return vMedRun();
-  const st = S.settings, wk = monday(today());
+  const def = S.settings, st = { medMin: MEDSEL.min || def.medMin, medMode: MEDSEL.mode || def.medMode }, wk = monday(today());
+  const differs = st.medMin !== def.medMin || st.medMode !== def.medMode;
   const weekMin = S.meditations.filter((m) => m.date >= wk).reduce((a, m) => a + m.min, 0);
   const weekDays = new Set(S.meditations.filter((m) => m.date >= wk).map((m) => m.date)).size;
   return `
@@ -658,6 +700,7 @@ function vMeditation() {
   <h3 style="margin-bottom:8px">Art</h3>
   ${Object.entries(MODES).map(([k, m]) => `<button class="mode ${st.medMode === k ? 'on' : ''}" data-a="medMode" data-v="${k}"><b>${m.name}</b>${st.medMode === k ? `<p>${m.text}</p>` : ''}</button>`).join('')}
   <button class="btn block mt" data-a="medStart">Starten</button>
+  ${differs ? `<p class="tiny center mt">Standard: ${def.medMin} Min. ${MODES[def.medMode].name} · <button class="link" data-a="medDefault" style="display:inline;padding:0">${st.medMin} Min. ${MODES[st.medMode].name} als Standard</button></p>` : ''}
   <p class="tiny center mt">Der Bildschirm bleibt an. Ein Gong am Anfang und am Ende.</p>`;
 }
 function vMedRun() {
@@ -772,9 +815,11 @@ function jEntry() { const d = jDate || (jDate = today()); S.journal[d] = S.journ
 function vTagebuch() {
   const d = jDate || today(), isToday = d === today();
   const steps = jShort ? 1 : 3;
-  const head = `<div class="row between"><div class="chips"><button class="chip ${isToday ? 'on' : ''}" data-a="jDate" data-v="0">Heute</button><button class="chip ${!isToday ? 'on' : ''}" data-a="jDate" data-v="-1">Gestern</button></div>
-    <button class="link" data-a="jShort">${jShort ? 'Alle 3 Fragen' : 'Kurz-Modus'}</button></div>
-    <div class="progress">${Array.from({ length: steps }, (_, i) => `<i class="${i <= jStep ? 'on' : ''}"></i>`).join('')}</div>`;
+  const yest = addDays(today(), -1), older = !isToday && d !== yest;
+  const head = `<div class="chips"><button class="chip ${isToday ? 'on' : ''}" data-a="jDate" data-v="0">Heute</button><button class="chip ${d === yest ? 'on' : ''}" data-a="jDate" data-v="-1">Gestern</button>
+      <label class="chip jpick-chip ${older ? 'on' : ''}">${older ? fmtShort(d) : 'Früher'}<input type="date" data-f="jPick" max="${today()}" value="${esc(d)}" aria-label="Anderen Tag wählen"></label></div>
+    <div class="progress">${Array.from({ length: steps }, (_, i) => `<i class="${i <= jStep ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:-6px"><button class="link tiny" data-a="jShort">${jShort ? 'Alle 3 Fragen' : 'Kurz-Modus'}</button></div>`;
   if (jStep >= steps) {
     const g = randomGem(d);
     return `${head}<h1>Gespeichert ✓</h1><p class="lead">Danke dir. Das ist Training für den Blick, genau wie die Sätze im Gym.</p>
@@ -864,18 +909,23 @@ function vSchatz() {
 const gemList = (list) => (list.length ? `<p class="tiny">${list.length} ${list.length === 1 ? 'Eintrag' : 'Einträge'}</p>${list.map(gemHTML).join('')}` : `<p class="empty">${gemQuery ? 'Nichts gefunden.' : 'Noch leer. Jeder Tagebuch-Eintrag landet hier.'}</p>`);
 
 // ---------- VERLAUF ----------
-let liftSel = 'squat';
+let liftSel = null;
+const LIFTS = { goblet: 'Goblet', squat: 'Kniebeuge', bench: 'Bank', rdl: 'RDL', trapbar: 'Kreuzheben', ohp: 'Schulter', row: 'Rudern', latpull: 'Latzug', lunge: 'Ausfallschritt', farmer: 'Farmer' };
+const hasLift = (k) => S.workouts.some((x) => (x.sets[k] || []).some((y) => y.done && Number(y.kg) > 0));
 function vVerlauf() {
   const weeks = [];
   for (let i = 0; i < 8; i++) { const wk = addDays(monday(today()), -7 * i); if (wk >= monday(S.settings.start)) weeks.push(wk); }
-  const lifts = { squat: 'Kniebeuge', bench: 'Bank', trapbar: 'Kreuzheben', ohp: 'Schulter' };
+  // only exercises with weights you actually logged (all of them while there is no data yet)
+  const withData = Object.keys(LIFTS).filter(hasLift);
+  const lifts = Object.fromEntries((withData.length ? withData : ['goblet', 'bench', 'rdl', 'trapbar']).map((k) => [k, LIFTS[k]]));
+  if (!liftSel || !lifts[liftSel]) liftSel = Object.keys(lifts)[0];
   return `
   <h1>Verlauf</h1>
   <h2>Anspannung, letzte 30 Tage</h2>
   <article class="card"><div class="chart" id="chTension"></div><p class="tiny" style="margin:6px 0 0">Tagesdurchschnitt aus Check-ins, Training und Meditation</p></article>
   <h2>Kraft</h2>
   <div class="chips" style="margin-bottom:10px">${Object.entries(lifts).map(([k, n]) => `<button class="chip ${liftSel === k ? 'on' : ''}" data-a="lift" data-v="${k}">${n}</button>`).join('')}</div>
-  <article class="card"><div class="chart" id="chLift"></div><p class="tiny" style="margin:6px 0 0">Schwerster erledigter Satz pro Einheit (kg)${liftSel === 'squat' ? ', Goblet-Kniebeuge in Phase 1 inklusive' : ''}</p></article>
+  <article class="card"><div class="chart" id="chLift"></div><p class="tiny" style="margin:6px 0 0">Schwerster erledigter Satz pro Einheit (${EX[liftSel].unit || 'kg'})</p></article>
   <h2>Wochen</h2>
   <article class="card"><table class="wk"><thead><tr><th>Woche</th><th>Training</th><th>Meditation</th><th>Tagebuch</th></tr></thead><tbody>
     ${weeks.map((wk) => { const s = weekStats(wk); return `<tr><td>${weekNo(wk)} · ${fmtShort(wk).slice(3)}</td><td>${s.wos}</td><td>${s.medMin} Min.</td><td>${s.jd}/7</td></tr>`; }).join('')}
@@ -892,7 +942,7 @@ function tensionSeries() {
   return out;
 }
 function liftSeries(k) {
-  const ids = k === 'squat' ? ['goblet', 'squat'] : [k];
+  const ids = [k];
   return S.workouts.filter((x) => ids.some((id) => x.sets[id])).map((x) => {
     const sets = ids.flatMap((id) => (x.sets[id] || []).filter((s) => s.done));
     return { label: fmtShort(x.date), y: sets.length ? Math.max(...sets.map((s) => Number(s.kg) || 0)) : null };
@@ -1021,7 +1071,7 @@ function vEinstellungen() {
     <h3>Verschlüsselung</h3>
     <label class="toggle"><input type="checkbox" data-f="encToggle" ${st.encBackup ? 'checked' : ''}><span>Backups mit Passwort verschlüsseln <small>Empfohlen. Liegt das Backup in Drive oder im Postfach, kann es ohne Passwort niemand lesen.</small></span></label>
     ${st.encBackup ? `<p class="tiny mt">${savedPw() ? 'Passwort ist auf diesem Gerät gespeichert, Backups gehen mit einem Tipp.' : 'Beim ersten Backup legst du ein Passwort fest.'}</p>
-      ${savedPw() ? '<button class="link" data-a="pwForget">Passwort ändern oder vergessen</button>' : ''}` : '<p class="tiny mt">Unverschlüsselte Backups kann jeder lesen, der die Datei bekommt.</p>'}
+      ${savedPw() ? '<div class="row wrap"><button class="link" data-a="pwShowSaved">Passwort zeigen</button><button class="link" data-a="pwForget">Passwort ändern oder vergessen</button></div><p class="small" id="pwrev" style="margin:0"></p>' : ''}` : '<p class="tiny mt">Unverschlüsselte Backups kann jeder lesen, der die Datei bekommt.</p>'}
   </article>
   <details>
     <summary>Umziehen: neues Handy oder neue Adresse</summary>
@@ -1034,7 +1084,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 5</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 6</p>`;
 }
 
 // ---------- views registry ----------
@@ -1118,11 +1168,12 @@ const ACT = {
   },
   restAdd: () => { if (REST) { REST.end += 30000; REST.rang = false; tickRest(); } },
   restSkip: () => { REST = null; tickRest(); },
-  medMin: (d) => { S.settings.medMin = Number(d.v); changed(); save(); render(); },
-  medMode: (d) => { if (!MODES[d.v]) return; S.settings.medMode = d.v; changed(); save(); render(); },
+  medMin: (d) => { MEDSEL.min = Number(d.v); render(); },
+  medMode: (d) => { if (!MODES[d.v]) return; MEDSEL.mode = d.v; render(); },
+  medDefault: () => { if (MEDSEL.min) S.settings.medMin = MEDSEL.min; if (MEDSEL.mode) S.settings.medMode = MEDSEL.mode; changed(); save(); toast('Als Standard gespeichert'); render(); },
   medStart: () => {
-    const total = S.settings.medMin * 60;
-    MED = { total, end: Date.now() + total * 1000, mode: S.settings.medMode, paused: false, seg: 0, date: today() };
+    const total = (MEDSEL.min || S.settings.medMin) * 60;
+    MED = { total, end: Date.now() + total * 1000, mode: MEDSEL.mode || S.settings.medMode, paused: false, seg: 0, date: today() };
     MED.iv = setInterval(medTick, 500);
     medPersist();
     medDoneInfo = null; bell(0.3); keepAwake(true); render();
@@ -1161,8 +1212,8 @@ const ACT = {
     if (pw) return buildBackup(pw);
     sheet(`<h3>Backup-Passwort festlegen</h3>
       <p class="small muted">Damit wird jedes Backup verschlüsselt. <b>Schreib es dir auf:</b> Ohne Passwort kann niemand das Backup öffnen, auch du nicht. Achte auf Groß- und Kleinschreibung.</p>
-      <label class="f" for="pw1">Passwort <small>mindestens 8 Zeichen</small></label><input type="password" id="pw1" autocomplete="new-password">
-      <label class="f" for="pw2">Wiederholen</label><input type="password" id="pw2" autocomplete="new-password">
+      <label class="f" for="pw1">Passwort <small>mindestens 8 Zeichen</small></label><input type="password" id="pw1" class="pw" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="new-password">
+      <label class="f" for="pw2">Wiederholen</label><input type="password" id="pw2" class="pw" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="new-password"><label class="pwshow"><input type="checkbox" data-f="pwShow"> Passwort anzeigen</label>
       <label class="toggle mt"><input type="checkbox" id="pwkeep" checked><span>Auf diesem Gerät merken <small>Dann gehen künftige Backups mit einem Tipp. ${LOCK ? 'Es liegt verschlüsselt bei deinen Einträgen.' : 'Ohne App-Sperre liegt es lesbar auf dem Gerät.'}</small></span></label>
       <p class="tiny" id="pwerr" style="color:#c2453a"></p>
       <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Abbrechen</button><button class="btn" data-a="pwSet">Weiter</button></div>`);
@@ -1172,11 +1223,14 @@ const ACT = {
     if (a.length < 8) { err.textContent = 'Bitte mindestens 8 Zeichen.'; return; }
     if (a !== b) { err.textContent = 'Die beiden Passwörter sind verschieden.'; return; }
     if ($('#pwkeep').checked) {
+      S.settings.pwSeen = today(); // just typed it, no reminder today
       if (LOCK) { S._bpw = a; save(); } // encrypted together with the entries
       else { try { localStorage.setItem(PW_KEY, a); } catch (e) { /* ignore */ } }
     }
     buildBackup(a);
   },
+  pwShowSaved: (d, el) => ACT.pwReveal(d, el),
+  pwReveal: (d, el) => { const r = $('#pwrev'); if (r) r.innerHTML = `<b>${esc(savedPw())}</b> <span class="tiny">Am besten aufschreiben.</span>`; el.remove(); S.settings.pwSeen = today(); save(); },
   pwForget: (d, el) => arm(el, 'Tippe nochmal: Passwort vergessen?', () => { delete S._bpw; save(); try { localStorage.removeItem(PW_KEY); } catch (e) { /* ignore */ } toast('Beim nächsten Backup legst du ein neues fest'); render(); }),
   shareBackup: async () => {
     if (!BK) return;
@@ -1202,7 +1256,7 @@ const ACT = {
   impPw: async () => {
     const pw = $('#ipw').value, err = $('#ipwerr');
     err.textContent = 'Entschlüssle …';
-    try { const st = await openBackup(IMP.file, pw); showImport(st); } catch (e) { err.textContent = 'Passwort falsch, oder die Datei ist beschädigt.'; }
+    try { const st = await openBackup(IMP.file, pw); showImport(st); } catch (e) { err.textContent = 'Passwort falsch (auf Groß- und Kleinschreibung achten), oder die Datei ist beschädigt.'; }
   },
   impMerge: () => { if (IMP && IMP.state) applyImport(mergeState(S, normalize(IMP.state)), 'Zusammengeführt'); },
   impReplace: (d, el) => arm(el, 'Tippe nochmal: wirklich ersetzen?', () => {
@@ -1304,6 +1358,7 @@ async function buildBackup(pw) {
     sheet(`<h3>Backup bereit</h3>
       <p class="small">${countTxt(countOf(S))} · ${Math.max(1, Math.round(txt.length / 1024))} KB · ${pw ? 'verschlüsselt' : '<b>unverschlüsselt</b>'}</p>
       <p class="tiny">Am sichersten: in Google Drive speichern. So überlebt es auch einen Handy-Verlust.</p>
+      ${pw && pw === savedPw() && (!isDay(S.settings.pwSeen) || diffDays(S.settings.pwSeen, today()) >= 30) ? `<div class="card soft" style="margin:8px 0"><p class="tiny" style="margin:0">Weißt du dein Backup-Passwort noch? Ohne es lässt sich dieses Backup auf einem neuen Handy nicht öffnen.</p><button class="link" data-a="pwReveal">Passwort zeigen</button><p class="small" id="pwrev" style="margin:0"></p></div>` : ''}
       <div class="sheet-acts col">
         ${canShare ? '<button class="btn" data-a="shareBackup">Teilen, z. B. in Google Drive</button>' : ''}
         <button class="btn ${canShare ? 'ghost' : ''}" data-a="downloadBackup">Als Datei speichern</button>
@@ -1327,7 +1382,7 @@ function readImport(file) {
     IMP = { file: f };
     if (f.format === 'staerke-backup' && f.enc) {
       sheet(`<h3>Backup öffnen</h3><p class="small muted">Erstellt am ${esc(new Date(f.created).toLocaleDateString('de-DE'))}. Gib das Backup-Passwort ein.</p>
-        <label class="f" for="ipw">Passwort</label><input type="password" id="ipw" autocomplete="current-password">
+        <label class="f" for="ipw">Passwort</label><input type="password" id="ipw" class="pw" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password"><label class="pwshow"><input type="checkbox" data-f="pwShow"> Passwort anzeigen</label>
         <p class="tiny" id="ipwerr" style="color:#c2453a"></p>
         <div class="sheet-acts"><button class="btn ghost" data-a="sheetClose">Abbrechen</button><button class="btn" data-a="impPw">Öffnen</button></div>`);
       return;
@@ -1626,6 +1681,7 @@ const FIELD = {
   rv: (v, d) => { const wk = reviewWeek(); S.reviews[wk] = S.reviews[wk] || {}; S.reviews[wk][d.k] = v; touch(S.reviews[wk], d.k); saveSoon(); },
   gemQ: (v) => { gemQuery = v; const list = gems().filter((g) => !v || (g.person + ' ' + (g.meaning || '')).toLowerCase().includes(v.toLowerCase())); $('#gemlist').innerHTML = gemList(list); },
   time: (v, d) => { if (v) { S.settings.times[d.k] = v; changed(); save(); const a = document.querySelector(`[data-cal="${d.k}"]`); const r = REMS.find((x) => x.k === d.k); if (a && r) a.href = calUrl(r); } },
+  jPick: (v) => { if (isDay(v) && v <= today() && v !== jDate) { jDate = v; jStep = 0; render(); } },
   start: (v) => { if (isDay(v)) { S.settings.start = v; changed(); save(); } },
 };
 document.addEventListener('input', (e) => {
@@ -1635,6 +1691,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.f === 'import') { dialogUntil = 0; if (el.files && el.files[0]) { readImport(el.files[0]); el.value = ''; } }
+  if (el.dataset && el.dataset.f === 'pwShow') document.querySelectorAll('#sheet .pw').forEach((i) => { i.type = el.checked ? 'text' : 'password'; });
   if (el.dataset && el.dataset.f === 'encToggle') { S.settings.encBackup = el.checked; save(); render(); }
   if (el.dataset && el.dataset.f === 'start') render();
 });
@@ -1644,9 +1701,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'pw2') ACT.pwSet();
   if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet();
   if (PAD && !(e.target.matches && e.target.matches('input, textarea'))) {
-    if (/^[0-9]$/.test(e.key)) padPress(e.key);
-    else if (e.key === 'Backspace') ACT.pdel();
-    else if (e.key === 'Enter') padSubmit();
+    if (/^[0-9]$/.test(e.key)) { e.preventDefault(); padPress(e.key); }
+    else if (e.key === 'Backspace') { e.preventDefault(); ACT.pdel(); }
+    else if (e.key === 'Enter') { e.preventDefault(); padSubmit(); }
   }
 });
 document.addEventListener('visibilitychange', () => {

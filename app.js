@@ -80,6 +80,7 @@ function cleanJournal(j) {
   o.alt = [0, 1, 2].map((i) => str(alt[i]));
   const st = numOr(j.step);
   o.step = st != null && st >= 1 && st <= 5 ? Math.round(st) : null;
+  o.more = Array.isArray(j.more) ? j.more.filter(isObj).slice(0, 30).map((x) => ({ p: str(x.p), m: str(x.m) })) : [];
   o.updated = numOr(j.updated, 0);
   o.ft = isObj(j.ft) ? Object.fromEntries(Object.entries(j.ft).filter(([, v]) => Number.isFinite(v))) : {};
   return o;
@@ -264,7 +265,9 @@ async function openBackup(f, pw) {
 }
 // with the lock on, the remembered backup password lives inside the encrypted state
 const savedPw = () => { if (S && S._bpw) return S._bpw; try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } };
-const jFilled = (j) => !!j && (J_TEXT.some((k) => str(j[k]).trim()) || (Array.isArray(j.alt) && j.alt.some((a) => str(a).trim())) || j.step != null);
+const jFilled = (j) => !!j && (J_TEXT.some((k) => str(j[k]).trim()) || (Array.isArray(j.alt) && j.alt.some((a) => str(a).trim())) || (Array.isArray(j.more) && j.more.some((x) => x && str(x.p).trim())) || j.step != null);
+// all good moments of one day: [{p, m}], empty ones left out
+const jMoments = (j) => (j ? [{ p: str(j.person), m: str(j.meaning) }].concat(Array.isArray(j.more) ? j.more.map((x) => ({ p: str(x && x.p), m: str(x && x.m) })) : []).filter((x) => x.p.trim() || x.m.trim()) : []);
 const countOf = (st) => ({
   ch: (st.checks || []).length, tr: (st.triggers || []).length, rv: Object.keys(st.reviews || {}).length,
   wo: (st.workouts || []).length,
@@ -329,6 +332,9 @@ function mergeEntry(c, i, fields, withAlt) {
     const sc = t(c, 'step'), si = t(i, 'step');
     m.step = si > sc && i.step != null ? i.step : c.step != null ? c.step : i.step;
     ft.step = Math.max(sc, si);
+    const mc = t(c, 'more'), mi = t(i, 'more'), hc = (c.more || []).length, hi = (i.more || []).length;
+    m.more = (hi && (mi > mc || !hc) ? i.more : c.more) || [];
+    ft.more = Math.max(mc, mi);
   }
   m.ft = ft;
   m.updated = Math.max(c.updated || 0, i.updated || 0);
@@ -497,7 +503,9 @@ function scaleChips(act, sel, extra = '') {
 }
 function checksIn(from, to) { return S.checks.filter((c) => { const d = dkey(new Date(c.ts)); return d >= from && d <= to; }); }
 function gems() {
-  return Object.entries(S.journal).filter(([, j]) => j.person && j.person.trim()).map(([d, j]) => ({ d, ...j })).sort((a, b) => (a.d < b.d ? 1 : -1));
+  const out = [];
+  Object.entries(S.journal).forEach(([d, j]) => jMoments(j).forEach((x) => { if (x.p.trim()) out.push({ d, person: x.p, meaning: x.m }); }));
+  return out.sort((a, b) => (a.d < b.d ? 1 : -1));
 }
 function randomGem(exclude) {
   const g = gems().filter((x) => x.d !== exclude);
@@ -538,7 +546,7 @@ function vHeute() {
   const trainCard = S.active
     ? `<article class="card hi"><div class="card-when">Training läuft</div><h3>${woLabel(S.active)} · Übung ${S.active.idx + 1} von ${S.active.exIds.length}</h3><a class="btn light" href="#training">Weiter</a></article>`
     : `<article class="card ${hr >= 12 && hr < 20 ? 'hi' : ''}"><div class="card-when">Training · Woche ${w}</div><h3>${esc(dayLabel(curPlan(), day))}: ${dayPlan(curPlan(), day).map((x) => EX[x.id].name.split(' (')[0]).join(', ')}</h3><a class="btn ${hr >= 12 && hr < 20 ? 'light' : ''}" href="#training">Zum Training</a></article>`;
-  const jCard = `<article class="card ${hr >= 18 ? 'hi' : ''}"><div class="card-when">Tagebuch</div><h3>3 Fragen, 3 Minuten</h3><p class="small muted">Ein Mensch heute · eine andere Erklärung · ein kleiner Kontakt</p><a class="btn ${hr >= 18 ? 'light' : ''}" href="#tagebuch">Schreiben</a></article>`;
+  const jCard = `<article class="card ${hr >= 18 ? 'hi' : ''}"><div class="card-when">Tagebuch</div><h3>Was war heute gut?</h3><p class="small muted">Gute Momente festhalten · ein kleiner Kontakt</p><a class="btn ${hr >= 18 ? 'light' : ''}" href="#tagebuch">Schreiben</a></article>`;
 
   if (MED || AUD) cards.push(`<article class="card hi"><div class="card-when">Meditation läuft</div><h3>${MED ? MODES[MED.mode].name : esc(AUD.name)}</h3><a class="btn light" href="#meditation">Zurück zur Meditation</a></article>`);
   else if (medDone) done.push('Meditation'); else if (hr < 12) cards.push(medCard);
@@ -733,6 +741,9 @@ const MODES = {
   morgen: { name: 'Guter Start', short: 'Morgens, 5–10 Min.',
     text: 'Aufrecht sitzen, ein paar ruhige Atemzüge. Dann drei kurze Fragen, ohne Druck: Wofür bin ich dankbar? Was ist mir heute wichtig? Wem könnte ich heute etwas Gutes tun?',
     segs: ['Atem und Haltung', 'Wofür bin ich dankbar?', 'Was ist mir heute wichtig?', 'Wem tue ich heute etwas Gutes?'] },
+  aff: { name: 'Affirmationen', short: 'Stärkende Sätze', aff: true,
+    text: 'Lies den Satz, schließ die Augen und wiederhole ihn still bei jedem Ausatmen. Spür nach, wie er sich anfühlt. Glaubst du ihn noch nicht ganz, sag dir: Ich übe, das zu glauben. Ein ganz leiser Ton kündigt den nächsten Satz an.',
+    segs: ['Ich atme ein und komme bei mir an.', 'Ich bin genug, so wie ich gerade bin.', 'Ich werde jeden Tag ein Stück stärker.', 'Mein Körper trägt mich, und ich sorge gut für ihn.', 'Ich darf Fehler machen und daraus lernen.', 'Ich entscheide, wie ich auf andere reagiere.', 'Die meisten Menschen meinen es gut mit mir.', 'Ich verdiene Freundschaft und Nähe.', 'Ich bleibe ruhig, auch wenn es um mich herum laut ist.', 'Kleine Schritte bringen mich weit.', 'Ich bin dankbar für das, was heute gut ist.', 'Ich vertraue mir.'] },
   training: { name: 'Nach dem Training', short: 'Puls runter, Stolz zulassen',
     text: 'Hinsetzen oder hinlegen, der Puls kommt runter. Spür nach, welche Muskeln gearbeitet haben. Erlaube dir, zufrieden zu sein mit dem, was du heute geschafft hast.',
     segs: ['Puls runter, lang ausatmen', 'Welche Muskeln haben gearbeitet?', 'Was lief heute gut?', 'Übergang in den Tag'] },
@@ -783,7 +794,7 @@ function vMeditation() {
   <article class="card">
     <h3>${m.name}</h3>
     <p class="small">${m.text}</p>
-    ${m.segs ? `<p class="tiny">Abschnitte, ein leiser Gong markiert den Wechsel: ${m.segs.join(' · ')}</p>` : ''}
+    ${m.aff ? `<details class="tiny"><summary>Die ${m.segs.length} Sätze ansehen</summary><ol class="aff-list">${m.segs.map((x) => `<li>${x}</li>`).join('')}</ol></details>` : m.segs ? `<p class="tiny">Abschnitte, ein leiser Gong markiert den Wechsel: ${m.segs.join(' · ')}</p>` : ''}
     <div class="chips" style="margin:12px 0 4px">${[5, 10, 15, 20].map((n) => `<button class="chip ${st.medMin === n ? 'on' : ''}" data-a="medMin" data-v="${n}">${n} Min.</button>`).join('')}</div>
     <button class="btn block" data-a="medStart">Mit Anleitung starten · ${st.medMin} Min.</button>
     ${differs ? `<p class="tiny center mt">Standard: ${def.medMin} Min. ${MODES[def.medMode].name} · <button class="link" data-a="medDefault" style="display:inline;padding:0">${st.medMin} Min. ${m.name} als Standard</button></p>` : ''}
@@ -803,7 +814,8 @@ function vMedRun() {
   return `<div class="night"><div class="night-in">
     <p class="muted small center" style="margin:0">${m.name} · ${MED.total / 60} Min.</p>
     <div class="med-ring"><svg viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="46"/><circle class="fg" id="medfg" cx="50" cy="50" r="46" stroke-dasharray="289" stroke-dashoffset="0"/></svg>
-      <div class="mid"><div><div class="time" id="medt">${mmss(MED.total)}</div><div class="muted small" id="medseg">${m.segs ? m.segs[0] : ''}</div></div></div></div>
+      <div class="mid"><div><div class="time" id="medt">${mmss(MED.total)}</div><div class="muted small" id="medseg">${m.aff ? `Satz 1 von ${m.segs.length}` : m.segs ? m.segs[0] : ''}</div></div></div></div>
+    ${m.aff ? `<p class="med-aff" id="medaff">${m.segs[0]}</p>` : ''}
     <p class="muted small center" style="max-width:420px;margin:10px auto 24px">${m.text}</p>
     <div class="row" style="margin-top:auto"><button class="btn ghost grow" data-a="medPause" id="medp">Pause</button><button class="btn grow" data-a="medStop">Beenden</button></div>
   </div></div>`;
@@ -818,7 +830,12 @@ function medTick() {
   const m = MODES[MED.mode];
   if (m.segs) {
     const seg = Math.min(m.segs.length - 1, Math.floor((1 - left / MED.total) * m.segs.length));
-    if (seg !== MED.seg) { MED.seg = seg; $('#medseg').textContent = m.segs[seg]; if (seg > 0) bell(0.12); }
+    if (seg !== MED.seg) {
+      MED.seg = seg;
+      if (m.aff) { $('#medseg').textContent = `Satz ${seg + 1} von ${m.segs.length}`; const af = $('#medaff'); if (af) { af.textContent = m.segs[seg]; af.style.animation = 'none'; void af.offsetWidth; af.style.animation = ''; } }
+      else $('#medseg').textContent = m.segs[seg];
+      if (seg > 0) bell(m.aff ? 0.05 : 0.12);
+    }
   }
 }
 function finishMed(complete) {
@@ -906,15 +923,27 @@ function vMoment() {
 // ---------- TAGEBUCH ----------
 const LADDER = ['Blickkontakt & Nicken', 'Ein Satz Smalltalk', 'Ein ehrliches Kompliment', 'Eine Frage stellen & zuhören', 'Zu etwas Kleinem einladen'];
 let jDate = null, jStep = 0, jShort = false, jPending = null;
-function jEntry() { const d = jDate || (jDate = today()); S.journal[d] = S.journal[d] || { alt: ['', '', ''] }; return S.journal[d]; }
+function jEntry() { const d = jDate || (jDate = today()); S.journal[d] = S.journal[d] || { alt: ['', '', ''], more: [] }; return S.journal[d]; }
+// drop extra moments that stayed empty
+function jFocusNow() { if (!jFocus) return; const el = $(jFocus); jFocus = null; if (el) { el.focus(); el.scrollIntoView({ block: 'center' }); } }
+function jTidy() { const j = S.journal[jDate || today()]; if (j && Array.isArray(j.more)) j.more = j.more.filter((x) => str(x.p).trim() || str(x.m).trim()); }
+let jFocus = null; // focus this field after the next render
+function momentHTML(i, p, m, n) {
+  const fp = i === 0 ? 'data-f="j" data-k="person"' : `data-f="jMore" data-i="${i - 1}" data-k="p"`;
+  const fm = i === 0 ? 'data-f="j" data-k="meaning"' : `data-f="jMore" data-i="${i - 1}" data-k="m"`;
+  const ph = ['z. B. Der Typ an der Hantelbank hat mir Platz gemacht und genickt.', 'z. B. Die Kassiererin hat mit mir gelacht.', 'z. B. Ich habe heute eine neue Bestleistung geschafft.'][Math.min(i, 2)];
+  return `<div class="moment">${n > 1 ? `<div class="row between moment-h"><b>Moment ${i + 1}</b>${i > 0 ? `<button class="link tiny" data-a="jDelMore" data-i="${i - 1}">Entfernen</button>` : ''}</div>` : ''}
+    <textarea class="big" ${fp} id="jp${i}" placeholder="${ph}" aria-label="Moment ${i + 1}">${esc(p)}</textarea>
+    <input type="text" ${fm} value="${esc(m)}" placeholder="Was sagt das aus, über die Person oder über mich?" aria-label="Was sagt das aus?"></div>`;
+}
 function vTagebuch() {
   const d = jDate || today(), isToday = d === today();
-  const steps = jShort ? 1 : 3;
+  const steps = jShort ? 1 : 2;
   const yest = addDays(today(), -1), older = !isToday && d !== yest;
   const head = `<div class="chips"><button class="chip ${isToday ? 'on' : ''}" data-a="jDate" data-v="0">Heute</button><button class="chip ${d === yest ? 'on' : ''}" data-a="jDate" data-v="-1">Gestern</button>
       <label class="chip jpick-chip ${older ? 'on' : ''}">${older ? fmtShort(d) : 'Früher'}<input type="date" data-f="jPick" max="${today()}" value="${esc(d)}" aria-label="Anderen Tag wählen"></label></div>
     <div class="progress">${Array.from({ length: steps }, (_, i) => `<i class="${i <= jStep ? 'on' : ''}"></i>`).join('')}</div>
-    <div class="row between" style="margin-top:-6px"><a class="link tiny" href="#lesen">Nachlesen ›</a><button class="link tiny" data-a="jShort">${jShort ? 'Alle 3 Fragen' : 'Kurz-Modus'}</button></div>`;
+    <div class="row between" style="margin-top:-6px"><a class="link tiny" href="#lesen">Nachlesen ›</a><button class="link tiny" data-a="jShort">${jShort ? 'Beide Fragen' : 'Kurz-Modus'}</button></div>`;
   if (jStep >= steps) {
     const g = randomGem(d);
     return `${head}<h1>Gespeichert ✓</h1><p class="lead">Danke dir. Das ist Training für den Blick, genau wie die Sätze im Gym.</p>
@@ -922,19 +951,16 @@ function vTagebuch() {
       <button class="btn block mt" data-a="jEdit">Noch etwas ändern</button><div class="row between"><a class="link" href="#heute">Zurück zu Heute</a><a class="link" href="#lesen">Alle Einträge nachlesen</a></div>`;
   }
   // only now create the entry so opening the screen does not leave empty entries
-  const j = S.journal[d] || { alt: ['', '', ''] };
+  const j = S.journal[d] || { alt: ['', '', ''], more: [] };
   const nav = `<div class="wo-nav"><button class="btn ghost" data-a="jPrev" ${jStep === 0 ? 'disabled' : ''}>Zurück</button><button class="btn" data-a="jNext">${jStep === steps - 1 ? 'Fertig' : 'Weiter'}</button></div>`;
-  if (jStep === 0) return `${head}
-    <p class="q-title">Ein Mensch heute</p><p class="muted">Wer hat etwas Gutes getan? So konkret wie möglich.</p>
-    <textarea class="big" data-f="j" data-k="person" placeholder="z. B. Der Typ an der Hantelbank hat mir Platz gemacht und genickt.">${esc(j.person)}</textarea>
-    <label class="f" for="jm">Was sagt das über diese Person aus?</label>
-    <input type="text" id="jm" data-f="j" data-k="meaning" value="${esc(j.meaning)}" placeholder="z. B. aufmerksam, freundlich ohne Grund">
+  if (jStep === 0) {
+    const ms = [{ p: str(j.person), m: str(j.meaning) }].concat((j.more || []).map((x) => ({ p: str(x.p), m: str(x.m) })));
+    return `${head}
+    <p class="q-title">Was war heute gut?</p><p class="muted">Ein Mensch, eine Begegnung, ein Moment. So konkret wie möglich. Mehrere sind willkommen.</p>
+    ${ms.map((x, i) => momentHTML(i, x.p, x.m, ms.length)).join('')}
+    <button class="btn ghost block" data-a="jAddMore">+ Noch ein guter Moment</button>
     <p class="tiny mt">Tipp: Mikrofon-Taste auf der Tastatur zum Diktieren.</p>${nav}`;
-  if (jStep === 1) return `${head}
-    <p class="q-title">Eine negative Bewertung</p><p class="muted">Wen habe ich heute negativ gesehen, und warum?</p>
-    <textarea data-f="j" data-k="negative" placeholder="Leer lassen, wenn heute nichts war">${esc(j.negative)}</textarea>
-    <label class="f">Drei andere, wohlwollende Erklärungen</label>
-    ${[0, 1, 2].map((i) => `<div class="alt"><span>${i + 1}</span><input type="text" data-f="jAlt" data-i="${i}" value="${esc((j.alt || [])[i])}" placeholder="${['Vielleicht hatte die Person einen schlechten Tag', 'Vielleicht hat sie mich gar nicht bemerkt', 'Vielleicht …'][i]}"></div>`).join('')}${nav}`;
+  }
   return `${head}
     <p class="q-title">Ein kleiner Kontakt</p><p class="muted">Welche Stufe habe ich heute gewagt?</p>
     <div class="ladder" style="display:grid;gap:8px;margin:10px 0">${LADDER.map((l, i) => `<button class="chip ${j.step === i + 1 ? 'on' : ''}" data-a="jStepSel" data-v="${i + 1}"><b>${i + 1}</b>${l}</button>`).join('')}</div>
@@ -953,16 +979,15 @@ function hl(text, q) {
   while ((k = lo.indexOf(ql, i)) >= 0) { out += esc(t.slice(i, k)) + '<mark>' + esc(t.slice(k, k + q.length)) + '</mark>'; i = k + q.length; }
   return out + esc(t.slice(i));
 }
-const jText = (j) => [j.person, j.meaning, j.negative, ...(j.alt || []), j.expect, j.contact, j.step ? LADDER[j.step - 1] : ''].map(str).join(' ').toLowerCase();
+const jText = (j) => [...jMoments(j).flatMap((x) => [x.p, x.m]), j.expect, j.contact, j.step ? LADDER[j.step - 1] : ''].map(str).join(' ').toLowerCase();
+const jShown = (j) => jMoments(j).length > 0 || !!j.step || !!str(j.expect).trim() || !!str(j.contact).trim();
 function lesEntries(q) {
   const ql = q.trim().toLowerCase();
-  return Object.entries(S.journal).filter(([, j]) => jFilled(j) && (!ql || jText(j).includes(ql))).sort((x, y) => (x[0] < y[0] ? 1 : -1));
+  return Object.entries(S.journal).filter(([, j]) => jShown(j) && (!ql || jText(j).includes(ql))).sort((x, y) => (x[0] < y[0] ? 1 : -1));
 }
 function lesEntryHTML(d, j, q) {
-  const alts = (j.alt || []).map(str).filter((x) => x.trim());
-  const parts = [];
-  if (str(j.person).trim() || str(j.meaning).trim()) parts.push(`<div class="les-q">Ein Mensch</div>${str(j.person).trim() ? `<p>${hl(j.person, q)}</p>` : ''}${str(j.meaning).trim() ? `<p class="muted">${hl(j.meaning, q)}</p>` : ''}`);
-  if (str(j.negative).trim() || alts.length) parts.push(`<div class="les-q">Negativ gesehen</div>${str(j.negative).trim() ? `<p>${hl(j.negative, q)}</p>` : ''}${alts.length ? `<ul class="les-alt">${alts.map((x) => `<li>${hl(x, q)}</li>`).join('')}</ul>` : ''}`);
+  const mo = jMoments(j), parts = [];
+  if (mo.length) parts.push(`<div class="les-q">${mo.length > 1 ? `Gute Momente · ${mo.length}` : 'Guter Moment'}</div>${mo.map((x) => `<div class="les-m">${x.p.trim() ? `<p>${hl(x.p, q)}</p>` : ''}${x.m.trim() ? `<p class="muted">${hl(x.m, q)}</p>` : ''}</div>`).join('')}`);
   if (j.step || str(j.expect).trim() || str(j.contact).trim()) parts.push(`<div class="les-q">Kontakt${j.step ? ` · Stufe ${j.step}: ${hl(LADDER[j.step - 1], q)}` : ''}</div>${str(j.expect).trim() ? `<p><span class="muted">Erwartet:</span> ${hl(j.expect, q)}</p>` : ''}${str(j.contact).trim() ? `<p><span class="muted">Passiert:</span> ${hl(j.contact, q)}</p>` : ''}`);
   return `<article class="card les"><div class="row between"><b>${fmtDate(d)}</b><button class="link tiny" data-a="lesOpen" data-i="${d}">Bearbeiten</button></div>${parts.join('')}</article>`;
 }
@@ -1040,7 +1065,7 @@ function vSchatz() {
   const portraits = Object.entries(S.reviews).filter(([, r]) => r.portrait).sort().reverse();
   return `
   <h1>Schatzkiste</h1>
-  <p class="lead small">Alles Gute, das du an Menschen bemerkt hast. Lies hier, wenn das Misstrauen wieder lauter wird.</p>
+  <p class="lead small">Alles Gute, das du festgehalten hast. Lies hier, wenn das Misstrauen wieder lauter wird.</p>
   <input type="search" placeholder="Suchen …" value="${esc(gemQuery)}" data-f="gemQ">
   <div id="gemlist" class="mt">${gemList(list)}</div>
   ${portraits.length ? `<h2>Porträts</h2>${portraits.map(([k, r]) => `<details><summary>${esc(r.who || 'Porträt')} · ${fmtShort(k)}</summary><p>${esc(r.portrait)}</p></details>`).join('')}` : ''}`;
@@ -1614,7 +1639,7 @@ function motivCard() {
   if (!list.length) return '';
   if (motivPick == null || motivPick >= list.length) motivPick = Math.floor(Math.random() * list.length);
   const m = list[motivPick];
-  return `<div class="motiv"><button class="motiv-tap" data-a="motivNext" aria-label="${list.length > 1 ? 'Anderes Bild zeigen' : 'Bild groß ansehen'}"><img data-mid="${esc(m.id)}" alt="">
+  return `<div class="motiv"><button class="motiv-tap" data-a="motivNext" aria-label="${list.length > 1 ? 'Anderes Bild zeigen' : 'Bild groß ansehen'}"><img class="motiv-bg" data-mid="${esc(m.id)}" alt="" aria-hidden="true"><img class="motiv-img" data-mid="${esc(m.id)}" alt="">
     ${m.cap ? `<span class="motiv-cap">${esc(m.cap)}</span>` : ''}</button>
     <button class="motiv-n" data-a="vwOpen" data-i="${motivPick}" aria-label="Groß ansehen">${list.length > 1 ? `${motivPick + 1}/${list.length}` : ''}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>`;
 }
@@ -1878,7 +1903,8 @@ function ztEvents(d) {
   const j = S.journal[d];
   if (jFilled(j)) {
     const same = Number.isFinite(j.updated) && dOf(j.updated) === d;
-    ev.push({ ts: same ? j.updated : null, k: 'dank', t: 'Dankes-Übung', s: cut(j.person) ? `„${esc(cut(j.person))}“` : 'Eintrag im Tagebuch', d });
+    const mo = jMoments(j), first = mo.length ? cut(mo[0].p || mo[0].m) : '';
+    ev.push({ ts: same ? j.updated : null, k: 'dank', t: mo.length > 1 ? `Dankes-Übung · ${mo.length} Momente` : 'Dankes-Übung', s: first ? `„${esc(first)}“` : 'Eintrag im Tagebuch', d });
   }
   S.calm.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'inne', t: 'Atempause', s: 'Kurz innegehalten und geatmet' }); });
   S.triggers.forEach((x) => { if (dOf(x.ts) === d) ev.push({ ts: x.ts, k: 'inne', t: 'Moment festgehalten', s: cut(x.situation) ? esc(cut(x.situation)) : 'Hingeschaut statt reagiert' }); });
@@ -2051,7 +2077,7 @@ function vMehr() {
     ['plaene', 'Trainingspläne', esc(curPlan().name)],
     ['bilder', 'Motivationsbilder', imgs().length ? `${imgs().length} ${imgs().length === 1 ? 'Bild' : 'Bilder'} · stehen auf „Heute“ oben` : 'Eigene Bilder hochladen'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
-    ['lesen', 'Tagebuch nachlesen', `${Object.values(S.journal).filter(jFilled).length} Einträge zum Durchblättern`],
+    ['lesen', 'Tagebuch nachlesen', `${Object.values(S.journal).filter(jShown).length} Einträge zum Durchblättern`],
     ['schatz', 'Schatzkiste', `${gems().length} gute Momente mit Menschen`],
     ['verlauf', 'Verlauf', 'Anspannung, Kraft, Wochen'],
     ['moment', 'Moment festhalten', 'Nach Wut oder Beinahe-Ausbruch'],
@@ -2084,7 +2110,7 @@ const REMS = [
   { k: 'journal', t: 'Tagebuch', h: 'tagebuch', d: 'daily' },
   { k: 'review', t: 'Wochenrückblick', h: 'rueckblick', d: 'sun' },
 ];
-const REM_TEXT = { med: 'Meditation, jetzt?', train: 'Training heute', check: 'Anspannung gerade? 1–10', journal: 'Tagebuch: 3 Fragen, 3 Minuten', review: 'Wochenrückblick' };
+const REM_TEXT = { med: 'Meditation, jetzt?', train: 'Training heute', check: 'Anspannung gerade? 1–10', journal: 'Tagebuch: Was war heute gut?', review: 'Wochenrückblick' };
 const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 function calUrl(r) {
   const st = S.settings, [hh, mi] = st.times[r.k].split(':').map(Number);
@@ -2188,7 +2214,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 16</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 17</p>`;
 }
 
 // ---------- views registry ----------
@@ -2198,6 +2224,7 @@ const AFTER = {
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); if (AUD) audUI(); },
   heute: () => fillMedia(),
+  tagebuch: () => jFocusNow(),
   bilder: () => fillMedia(),
   zeit: () => ztChart(),
   // back from editing an entry: same place in the list
@@ -2385,7 +2412,19 @@ const ACT = {
   jDate: (d) => { jDate = Number(d.v) === 0 ? today() : addDays(today(), -1); jStep = 0; render(); },
   jShort: () => { jShort = !jShort; jStep = 0; render(); },
   jPrev: () => { jStep = Math.max(0, jStep - 1); render(); window.scrollTo(0, 0); },
-  jNext: () => { jStep++; save(); render(); window.scrollTo(0, 0); },
+  jNext: () => { jTidy(); jStep++; save(); render(); window.scrollTo(0, 0); },
+  jAddMore: () => {
+    const j = jEntry(); j.more = Array.isArray(j.more) ? j.more : [];
+    if (j.more.length >= 30) return;
+    j.more.push({ p: '', m: '' }); touch(j, 'more'); saveSoon();
+    jFocus = '#jp' + j.more.length; render();
+  },
+  jDelMore: (d, el) => {
+    const j = jEntry(), i = Number(d.i), x = (j.more || [])[i];
+    if (!x) return;
+    const del = () => { j.more.splice(i, 1); touch(j, 'more'); saveSoon(); render(); };
+    if (str(x.p).trim() || str(x.m).trim()) arm(el, 'Nochmal tippen', del); else del();
+  },
   jEdit: () => { jStep = 0; render(); },
   jStepSel: (d) => { const j = jEntry(); j.step = j.step === Number(d.v) ? null : Number(d.v); touch(j, 'step'); saveSoon(); render(); },
   ladder: (d) => { S.ladder = Number(d.v); save(); render(); },
@@ -2870,6 +2909,7 @@ const FIELD = {
   woNote: (v) => { S.active.note = v; saveSoon(); },
   tr: (v, d) => { TR[d.k] = v; },
   j: (v, d) => { const j = jEntry(); j[d.k] = v; touch(j, d.k); saveSoon(); },
+  jMore: (v, d) => { const j = jEntry(), i = Number(d.i); j.more = Array.isArray(j.more) ? j.more : []; if (!j.more[i]) return; j.more[i][d.k === 'm' ? 'm' : 'p'] = v; touch(j, 'more'); saveSoon(); },
   jAlt: (v, d) => { const j = jEntry(); j.alt = j.alt || ['', '', '']; j.alt[Number(d.i)] = v; touch(j, 'alt'); saveSoon(); },
   rv: (v, d) => { const wk = reviewWeek(); S.reviews[wk] = S.reviews[wk] || {}; S.reviews[wk][d.k] = v; touch(S.reviews[wk], d.k); saveSoon(); },
   lesQ: (v) => { lesQuery = v.slice(0, 80); lesShow = 60; $('#leslist').innerHTML = lesList(); },

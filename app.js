@@ -34,7 +34,7 @@ const DEF = () => ({
     times: { med: '07:00', train: '17:30', check: '13:00', journal: '21:00', review: '18:00' },
     lastExport: null, plan: 'start', planStart: null,
   },
-  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null, customEx: {}, customPlans: {}, extra: null, audRun: null, musLog: [],
+  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null, customEx: {}, exMod: {}, customPlans: {}, extra: null, audRun: null, musLog: [],
 });
 let S;
 const SCHEMA = 2;
@@ -100,6 +100,7 @@ function normalize(raw) {
   if (!isObj(raw)) return d;
   const s = Object.assign(d, raw);
   s.customEx = cleanCustom(raw.customEx); regCustom(s.customEx); // before the sets are cleaned
+  s.exMod = cleanExMod(raw.exMod); applyExMod(s.exMod, s.customEx);
   s.customPlans = cleanPlans(raw.customPlans);
   const rs = isObj(raw.settings) ? raw.settings : {}, def = DEF().settings;
   const times = {};
@@ -302,6 +303,7 @@ function mergeState(cur, inc) {
   Object.entries(inc.reviews).forEach(([k, r]) => { const c = out.reviews[k]; out.reviews[k] = c ? mergeEntry(c, r, R_TEXT, false) : r; });
   out.ladder = Math.max(cur.ladder || 1, inc.ladder || 1);
   out.customEx = Object.assign({}, inc.customEx || {}, out.customEx);
+  out.exMod = Object.assign({}, inc.exMod || {}, out.exMod);
   out.customPlans = Object.assign({}, inc.customPlans || {}, out.customPlans);
   // settings: the side that changed them last wins; a fresh device takes them over
   if (fresh || (inc.settings.changedAt || 0) > (cur.settings.changedAt || 0)) out.settings = Object.assign({}, inc.settings);
@@ -457,6 +459,7 @@ function startWorkout(day, before, opt = {}) {
   else plan = dayPlan(P, day);
   const wu = warmTg();
   if (wu && !plan.some((t) => t.id === wu.id)) plan = [wu].concat(plan);
+  if (!plan.length) { toast('An diesem Tag sind keine Übungen übrig. Pass den Plan an.'); return; }
   const date = opt.date || today();
   const w = weekNo(date), ids = plan.map((x) => x.id), sets = {}, notes = {}, tg = {};
   plan.forEach((t) => { tg[t.id] = t; });
@@ -478,8 +481,8 @@ function startWorkout(day, before, opt = {}) {
 }
 
 // ---------- router ----------
-const ROUTES = ['heute', 'training', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'zeit', 'bilder', 'plaene', 'lesen', 'planedit', 'nachtragen'];
-const TAB_OF = { heute: 'heute', training: 'training', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training', planedit: 'training', lesen: 'tagebuch' };
+const ROUTES = ['heute', 'training', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'zeit', 'bilder', 'plaene', 'lesen', 'planedit', 'nachtragen', 'uebungen'];
+const TAB_OF = { heute: 'heute', training: 'training', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training', planedit: 'training', uebungen: 'training', lesen: 'tagebuch' };
 let route = 'heute', lastRoute = null;
 const ENTER = {
   tagebuch: () => { jDate = jPending && jPending <= today() ? jPending : today(); jPending = null; jStep = 0; },
@@ -489,6 +492,7 @@ const ENTER = {
 let observers = [];
 function go(r) { if (location.hash !== '#' + r) location.hash = r; else render(); }
 function render() {
+  if (S && (S.exMod !== XM.mod || S.customEx !== XM.cust)) applyExMod(S.exMod, S.customEx);
   if (LOCKED) {
     document.body.classList.add('immersive');
     $('#view').innerHTML = vLock();
@@ -612,13 +616,13 @@ const GROUP_EX = {
   bauch: ['crunch', 'plank', 'legraise', 'deadbug'],
 };
 const GROUP_N = { brust: 3, ruecken: 3, schultern: 3, beine: 4, bizeps: 2, trizeps: 2, bauch: 2 };
-const cardioIds = () => Object.keys(EX).filter((id) => EX[id].kind === 'cardio');
+const cardioIds = () => Object.keys(EX).filter((id) => EX[id].kind === 'cardio' && liveEx(id));
 const groupsLabel = (gs) => gs.map((g) => GROUPS[g] || 'Cardio').join(' + ');
 // the exercises for freely chosen groups: the main one stays, the others rotate so it does not get boring
 function freeList(groups, drop) {
   const out = [];
   groups.forEach((g) => {
-    const all = GROUP_EX[g].filter((id) => EX[id] && !out.includes(id));
+    const all = groupIds(g).filter((id) => !out.includes(id));
     const times = S.workouts.filter((w) => (w.groups || []).includes(g)).length;
     const rest = all.slice(1), k = rest.length ? times % rest.length : 0;
     const order = all.slice(0, 1).concat(rest.slice(k), rest.slice(0, k));
@@ -629,7 +633,7 @@ function freeList(groups, drop) {
 let FREE = { groups: [], drop: [] }; // groups chosen on the training screen instead of the plan day
 let PAST = null; // { d } while a training for an earlier day is being entered
 // warm-up before every training, e.g. 10 minutes treadmill
-const warmTg = () => { const w = S.settings.warmup; return w && EX[w.id] ? { id: w.id, sets: 1, lo: w.min, hi: w.min, rir: '', rest: 0 } : null; };
+const warmTg = () => { const w = S.settings.warmup; return w && liveEx(w.id) && EX[w.id].kind === 'cardio' ? { id: w.id, sets: 1, lo: w.min, hi: w.min, rir: '', rest: 0 } : null; };
 function warmupHTML() {
   return `<h3>Aufwärmen vor jedem Training</h3><p class="small muted">Steht dann automatisch als erste Übung im Training, in Minuten.</p>
     <div class="chips" style="margin:10px 0">${cardioIds().map((id) => `<button class="chip ${(S.settings.warmup || {}).id === id ? 'on' : ''}" data-a="warmDev" data-v="${id}">${EX[id].name}</button>`).join('')}</div>
@@ -878,6 +882,7 @@ function vWorkout() {
     <button class="btn ghost" data-a="woPrev" ${A.idx === 0 ? 'disabled' : ''}>Zurück</button>
     <button class="btn" data-a="${last ? 'woFinish' : 'woNext'}">${last ? 'Abschließen' : 'Nächste Übung'}</button>
   </div>
+  ${sets.some((s) => s.done) ? '' : '<button class="link" data-a="woSwap">Gerät besetzt oder nicht da? Übung tauschen</button>'}
   <div class="row between"><button class="link" data-a="exPick">+ Weitere Übung für heute</button>${canRm ? `<button class="link" data-a="exRm" data-i="${esc(id)}" style="color:#b33a2f">Übung entfernen</button>` : ''}</div>`;
 }
 const toVal = (v) => { const n = numOr(String(v).replace(',', '.')); return n == null ? null : Math.max(0, n); };
@@ -1557,9 +1562,9 @@ const wkRange = (s) => { const m = str(s).match(/(\d+)(?:\s*[-–]\s*(\d+))?/); 
 // exercises and targets of one plan day; a light week has fewer sets and more reserve
 function dayPlan(p, key, raw) {
   const ph = planPhase(p);
-  if (p.legacy) return dayList(key, ph).map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph)));
+  if (p.legacy) return livePlan(dayList(key, ph).map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph))), ph);
   const d = p.days.find((x) => x.name === key) || p.days[0], dl = !raw && isDeload(p);
-  return d.ex.filter((e) => EX[e.id]).map((e) => ({ id: e.id, sets: dl ? Math.max(2, Math.round(e.sets * 0.6)) : e.sets, lo: e.lo, hi: e.hi, rir: dl ? '3–4' : e.rir, rest: e.rest || EX[e.id].rest }));
+  return livePlan(d.ex.filter((e) => EX[e.id]).map((e) => ({ id: e.id, sets: dl ? Math.max(2, Math.round(e.sets * 0.6)) : e.sets, lo: e.lo, hi: e.hi, rir: dl ? '3–4' : e.rir, rest: e.rest || EX[e.id].rest })), ph);
 }
 // the next day in the plan's order, after the last training done with this plan
 function nextDay() {
@@ -1570,7 +1575,7 @@ function nextDay() {
   }
   return keys[0];
 }
-const exName = (id) => (EX[id].custom ? (S.customEx[id] || {}).name || EX[id].name : EX[id].name);
+const exName = (id) => ((S.exMod[id] || {}).name || (EX[id].custom ? (S.customEx[id] || {}).name || EX[id].name : unhtml(EX[id].name)));
 function planToText(p) {
   const L = [`Plan: ${p.name}`];
   if (p.level) L.push(`Stufe: ${p.level}`);
@@ -1596,6 +1601,7 @@ function vPlaene() {
   return `
   <h1>Trainingspläne</h1>
   <p class="lead small">Ein Plan legt fest, welche Übungen an welchem Trainingstag dran sind. Die App nimmt immer den nächsten Tag der Reihe, egal an welchem Wochentag du trainierst.</p>
+  <a class="card" href="#uebungen" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:inherit"><div class="grow"><b>Übungen bearbeiten</b><div class="small muted">Gerät fehlt im Studio? Übung löschen oder ersetzen</div></div><span class="chev">›</span></a>
   ${list.map((p) => `<article class="card ${p.id === cur.id ? 'plan-on' : ''}">
     <div class="card-when">${esc(p.level || 'Eigener Plan')}${p.when ? ' · ' + esc(p.when) : ''}${p.perWeek ? ` · ${esc(p.perWeek)}× pro Woche` : ''}</div>
     <h3>${esc(p.name)}</h3>
@@ -1646,22 +1652,22 @@ function vPlanEdit() {
     <div class="row"><input type="text" class="grow" maxlength="40" value="${esc(d.name)}" data-f="peDay" data-i="${i}" aria-label="Name von Trainingstag ${i + 1}">
       ${p.days.length > 1 ? `<button class="link" data-a="peDayDel" data-i="${i}" style="color:#b33a2f">Tag löschen</button>` : ''}</div>
     ${d.ex.map((e, j) => { const cardio = EX[e.id].kind === 'cardio'; return `<div class="pe-row">
-      <div class="pe-nm"><b class="grow">${EX[e.id].name}</b>${j > 0 ? `<button class="pe-b" data-a="peUp" data-i="${i}" data-j="${j}" aria-label="Nach oben">↑</button>` : ''}<button class="pe-b" data-a="peExDel" data-i="${i}" data-j="${j}" aria-label="Entfernen">✕</button></div>
+      <div class="pe-nm"><button class="pe-ex grow" data-a="exEdit" data-i="${esc(e.id)}">${EX[e.id].name}${EX[e.id].hidden ? ` <span class="xtag">${liveId(e.id) ? 'ersetzt durch ' + EX[liveId(e.id)].name : 'gelöscht'}</span>` : ''}</button>${j > 0 ? `<button class="pe-b" data-a="peUp" data-i="${i}" data-j="${j}" aria-label="Nach oben">↑</button>` : ''}<button class="pe-b" data-a="peExDel" data-i="${i}" data-j="${j}" aria-label="Entfernen">✕</button></div>
       <div class="pe-num">${cardio ? num(i, j, 'lo', e.lo, 'Minuten') : num(i, j, 'sets', e.sets, 'Sätze') + num(i, j, 'lo', e.lo, 'von') + num(i, j, 'hi', e.hi, 'bis ' + repUnit(e.id))}</div>
     </div>`; }).join('')}
     ${d.ex.length < 15 ? `<button class="link" data-a="peAdd" data-i="${i}">+ Übung</button>` : ''}
   </article>`).join('')}
   ${p.days.length < 8 ? '<button class="btn ghost block" data-a="peDayAdd">+ Trainingstag</button>' : ''}
   <a class="btn block mt" href="#plaene">Fertig</a>
-  <p class="tiny center">Änderungen werden sofort gespeichert.</p>`;
+  <p class="tiny center">Änderungen werden sofort gespeichert. Tippe einen Übungsnamen an, um die Übung selbst zu ändern. <a class="link" href="#uebungen" style="display:inline;padding:0">Alle Übungen</a></p>`;
 }
 function pePickHTML(i) {
   const d = peDayOf(i); if (!d) return '';
   const have = d.ex.map((e) => e.id), seen = new Set();
   const chips = (ids) => ids.filter((id) => EX[id] && !have.includes(id)).map((id) => { seen.add(id); return `<button class="chip" data-a="peAddGo" data-i="${i}" data-v="${esc(id)}">${EX[id].name}</button>`; }).join('');
-  const blocks = [['Aufwärmen & Cardio', cardioIds()]].concat(Object.entries(GROUPS).map(([g, n]) => [n, GROUP_EX[g]]));
+  const blocks = [['Aufwärmen & Cardio', cardioIds()]].concat(Object.entries(GROUPS).map(([g, n]) => [n, groupIds(g)]));
   let html = blocks.map(([n, ids]) => { const h = chips(ids); return h ? `<p class="tiny" style="margin:12px 0 6px">${n}</p><div class="chips">${h}</div>` : ''; }).join('');
-  const rest = chips(Object.keys(EX).filter((id) => !seen.has(id)));
+  const rest = chips(Object.keys(EX).filter((id) => !seen.has(id) && liveEx(id)));
   if (rest) html += `<p class="tiny" style="margin:12px 0 6px">Weitere und eigene</p><div class="chips">${rest}</div>`;
   return `<h3>Übung für „${esc(d.name)}“</h3>${html}<div class="sheet-acts col"><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
 }
@@ -2114,12 +2120,125 @@ function cleanCustom(m) {
   if (isObj(m)) Object.entries(m).forEach(([id, c]) => { if (/^c_[a-z0-9]{3,24}$/.test(id) && isObj(c) && str(c.name).trim()) out[id] = { name: str(c.name).trim().slice(0, 40), type: XTYPES[c.type] ? c.type : 'kg' }; });
   return out;
 }
+// changes to exercises: S.exMod[id] = { name, type, group, rest, inc, cues, hidden, swap }
+// built-in exercises keep their original in EX0; name and type of own ones live in S.customEx
+const EX0 = {};
+const XM = { mod: null, cust: null };
+const typeOf = (e) => (e.kind === 'cardio' ? 'min' : e.repUnit === 'Sek.' ? 'sec' : e.bw ? 'bw' : 'kg');
+const unhtml = (h) => { const t = document.createElement('textarea'); t.innerHTML = h; return t.value; };
+function cleanExMod(m) {
+  const out = {};
+  if (!isObj(m)) return out;
+  Object.entries(m).forEach(([id, x]) => {
+    if (!EX[id] || !isObj(x)) return;
+    const o = {}, own = !!EX[id].custom;
+    if (!own && str(x.name).trim()) o.name = str(x.name).trim().slice(0, 40);
+    if (!own && XTYPES[x.type]) o.type = x.type;
+    if (GROUPS[x.group] || x.group === 'cardio' || x.group === 'none') o.group = x.group;
+    const r = numOr(x.rest); if (r != null) o.rest = Math.min(600, Math.max(0, Math.round(r)));
+    const n = numOr(x.inc); if (n != null) o.inc = Math.min(50, Math.max(0, Math.round(n * 4) / 4));
+    if (Array.isArray(x.cues)) o.cues = x.cues.map((q) => str(q).trim().slice(0, 140)).filter(Boolean).slice(0, 6);
+    if (x.hidden === true) o.hidden = true;
+    if (o.hidden && typeof x.swap === 'string' && x.swap !== id && EX[x.swap]) o.swap = x.swap;
+    if (Object.keys(o).length) out[id] = o;
+  });
+  return out;
+}
+function applyExMod(mod, cust) {
+  Object.keys(EX).forEach((id) => { if (!EX[id].custom && !EX0[id]) EX0[id] = Object.assign({}, EX[id], { cues: EX[id].cues.slice() }); });
+  Object.keys(EX0).forEach((id) => { EX[id] = Object.assign({}, EX0[id], { cues: EX0[id].cues.slice() }); });
+  regCustom(cust);
+  Object.entries(mod || {}).forEach(([id, m]) => {
+    const e = EX[id]; if (!e) return;
+    if (m.name) e.name = esc(m.name);
+    if (m.type && m.type !== typeOf(e)) { const t = XTYPES[m.type]; Object.assign(e, { kind: t.kind, unit: t.unit, inc: t.inc, bw: !!t.bw, repUnit: t.repUnit }); if (t.kind === 'cardio') e.rest = 0; }
+    if (m.rest != null) e.rest = m.rest;
+    if (m.inc != null && !e.bw) e.inc = m.inc;
+    if (m.cues) e.cues = m.cues.map(esc);
+    if (m.hidden) e.hidden = true;
+  });
+  XM.mod = mod; XM.cust = cust;
+}
+const exMods = () => { applyExMod(S.exMod, S.customEx); changed(); save(); };
+const liveEx = (id) => !!EX[id] && !EX[id].hidden;
+const exGroup = (id) => ((S.exMod[id] || {}).group || (EX[id].kind === 'cardio' ? 'cardio' : Object.keys(GROUP_EX).find((g) => GROUP_EX[g].includes(id)) || 'none'));
+function groupIds(g) {
+  const base = (GROUP_EX[g] || []).filter((id) => EX[id] && !((S.exMod[id] || {}).group && S.exMod[id].group !== g));
+  return base.concat(Object.keys(EX).filter((id) => !base.includes(id) && exGroup(id) === g)).filter(liveEx);
+}
+// a deleted exercise is replaced by its stand-in, or dropped
+function liveId(id) {
+  let x = id;
+  for (let n = 0; n < 6 && EX[x] && EX[x].hidden; n++) { const s = (S.exMod[x] || {}).swap; if (!s) return null; x = s; }
+  return liveEx(x) ? x : null;
+}
+function livePlan(list, ph) {
+  const seen = new Set();
+  return list.map((t) => {
+    const id = liveId(t.id);
+    if (!id || seen.has(id)) return null;
+    seen.add(id);
+    if (id === t.id) return t;
+    return EX[id].kind === EX[t.id].kind ? Object.assign({}, t, { id, rest: EX[id].rest }) : Object.assign({ id, rest: EX[id].rest }, target(id, ph));
+  }).filter(Boolean);
+}
+const GROUP_ORDER = () => [['cardio', 'Aufwärmen & Cardio']].concat(Object.entries(GROUPS), [['none', 'Sonstige']]);
+let EXE = null, EXD = null, WSW = false;
+function vUebungen() {
+  const all = Object.keys(EX), live = all.filter(liveEx), gone = all.filter((id) => !liveEx(id));
+  const row = (id) => `<li><button class="li li-btn" data-a="exEdit" data-i="${esc(id)}"><span class="th">${thumbSVG(id)}</span><div class="grow"><b>${EX[id].name}</b><div class="tiny">${XTYPES[typeOf(EX[id])].label}${EX[id].custom ? ' · eigene' : S.exMod[id] ? ' · geändert' : ''}</div></div><span class="chev">›</span></button></li>`;
+  return `
+  <a class="link" href="#plaene">‹ Trainingspläne</a>
+  <h1>Übungen</h1>
+  <p class="lead small">Tippe eine Übung an, um sie zu ändern oder zu löschen. Hat dein Studio ein Gerät nicht, lösch die Übung und wähle einen Ersatz. Dann tauscht die App sie in allen Plänen aus.</p>
+  <button class="btn block" data-a="exNew">+ Neue Übung</button>
+  ${GROUP_ORDER().map(([g, n]) => { const ids = live.filter((id) => exGroup(id) === g); return ids.length ? `<h2>${n}</h2><article class="card" style="padding:4px 14px"><ul class="list ex-list">${ids.map(row).join('')}</ul></article>` : ''; }).join('')}
+  ${gone.length ? `<h2>Gelöscht</h2><article class="card" style="padding:4px 14px"><ul class="list">${gone.map((id) => { const s = liveId(id); return `<li><div class="li"><div class="grow"><b>${EX[id].name}</b><div class="tiny">${s ? `ersetzt durch ${EX[s].name}` : 'ohne Ersatz'}</div></div><button class="link" data-a="exBack" data-i="${esc(id)}">Wiederherstellen</button></div></li>`; }).join('')}</ul></article>` : ''}
+  <p class="tiny center">Deine bisherigen Trainings bleiben unverändert, auch bei gelöschten Übungen.</p>`;
+}
+function exeHTML() {
+  const E = EXE, isNew = !E.id, chip = (a, v, n, on) => `<button class="chip ${on ? 'on' : ''}" data-a="${a}" data-v="${v}">${n}</button>`;
+  return `<h3>${isNew ? 'Neue Übung' : 'Übung bearbeiten'}</h3>
+    <label class="f" for="exen">Name</label><input type="text" id="exen" maxlength="40" value="${esc(E.name)}" data-f="exeName" autocomplete="off">
+    <span class="f">Art</span><div class="chips">${Object.entries(XTYPES).map(([k, t]) => chip('exeType', k, t.label, E.type === k)).join('')}</div>
+    <span class="f">Muskelgruppe</span><div class="chips">${GROUP_ORDER().map(([g, n]) => chip('exeGroup', g, n, E.group === g)).join('')}</div>
+    <div class="row">${E.type === 'kg' ? `<label class="grow"><span class="f">Steigerung (kg)</span><input type="number" inputmode="decimal" min="0" max="50" step="0.25" value="${esc(E.inc)}" data-f="exeInc"></label>` : ''}
+      ${E.type === 'min' ? '' : `<label class="grow"><span class="f">Pause (Sek.)</span><input type="number" inputmode="numeric" min="0" max="600" step="15" value="${esc(E.rest)}" data-f="exeRest"></label>`}</div>
+    <label class="f" for="exec">Hinweise <small>eine Zeile pro Hinweis</small></label><textarea id="exec" data-f="exeCues">${esc(E.cues)}</textarea>
+    <div class="sheet-acts col"><button class="btn" data-a="exeSave">Speichern</button>
+      ${isNew ? '' : '<button class="link" data-a="exDelAsk" style="color:#b33a2f">Übung löschen</button>'}
+      ${!isNew && !EX[E.id].custom && S.exMod[E.id] ? '<button class="link" data-a="exReset">Auf Original zurücksetzen</button>' : ''}
+      <button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+function swapChips(id, act, on, skip) {
+  const g = exGroup(id), alt = Object.keys(EX).filter((x) => x !== id && liveEx(x) && !(skip || []).includes(x));
+  const same = alt.filter((x) => exGroup(x) === g), other = alt.filter((x) => exGroup(x) !== g);
+  const chip = (x) => `<button class="chip ${on === x ? 'on' : ''}" data-a="${act}" data-v="${esc(x)}">${EX[x].name}</button>`;
+  return `${same.length ? `<div class="chips">${same.map(chip).join('')}</div>` : ''}
+    ${other.length ? `<details class="swap"><summary>Andere Übungen</summary><div class="chips" style="margin-top:8px">${other.map(chip).join('')}</div></details>` : ''}`;
+}
+function exdHTML() {
+  const id = EXD.id;
+  return `<h3>${EX[id].name} löschen</h3>
+    <p class="small">Die Übung verschwindet aus deinen Plänen, aus der Auswahl und aus der freien Muskelgruppen-Wahl. Bisherige Einträge bleiben. Unter „Gelöscht“ kannst du sie jederzeit wiederherstellen.</p>
+    <span class="f">Stattdessen nehmen <small>optional</small></span>
+    ${swapChips(id, 'exdSwap', EXD.swap)}
+    <div class="sheet-acts col"><button class="btn" data-a="exdGo">${EXD.swap ? `Löschen, dafür ${EX[EXD.swap].name}` : 'Ohne Ersatz löschen'}</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+function wswHTML() {
+  const A = S.active, id = A.exIds[A.idx];
+  return `<h3>${EX[id].name} tauschen</h3>
+    <p class="small">Gerät besetzt oder nicht da? Wähle eine andere Übung für heute.</p>
+    <button class="chip ${WSW ? 'on' : ''}" data-a="woSwapKeep" style="margin-bottom:12px">Gibt es in meinem Studio nicht: immer ersetzen</button>
+    ${swapChips(id, 'woSwapGo', null, A.exIds)}
+    <div class="sheet-acts col"><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
 const extrasToday = () => (S.extra && S.extra.date === today() ? S.extra.ids.filter((id) => EX[id]) : []);
 let NX = { name: '', type: 'kg' };
 function exPickHTML() {
   const inList = S.active ? S.active.exIds : dayPlan(curPlan(), planDays(curPlan()).includes(dayOverride) ? dayOverride : nextDay()).map((x) => x.id).concat(extrasToday());
-  const own = Object.keys(S.customEx).filter((id) => EX[id] && !inList.includes(id));
-  const plan = Object.keys(EX).filter((id) => !EX[id].custom && !inList.includes(id));
+  const own = Object.keys(S.customEx).filter((id) => liveEx(id) && !inList.includes(id));
+  const plan = Object.keys(EX).filter((id) => !EX[id].custom && liveEx(id) && !inList.includes(id));
   const chip = (id) => `<button class="chip" data-a="exAdd" data-i="${esc(id)}">${EX[id].name}</button>`;
   return `<h3>Übung für heute dazu</h3>
     ${own.length ? `<p class="tiny" style="margin:10px 0 6px">Deine eigenen</p><div class="chips">${own.map(chip).join('')}</div>` : ''}
@@ -2127,7 +2246,7 @@ function exPickHTML() {
     <label class="f" for="nxn">Neue Übung</label>
     <input type="text" id="nxn" maxlength="40" placeholder="z. B. Bizeps-Curls, Liegestütze, Plank" value="${esc(NX.name)}" data-f="nxName" autocomplete="off">
     <div class="chips" style="margin-top:8px">${Object.entries(XTYPES).map(([k, t]) => `<button class="chip ${NX.type === k ? 'on' : ''}" data-a="nxType" data-v="${k}">${t.label}</button>`).join('')}</div>
-    <div class="sheet-acts col"><button class="btn" data-a="nxAdd">Hinzufügen</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+    <div class="sheet-acts col"><button class="btn" data-a="nxAdd">Hinzufügen</button><a class="link" href="#uebungen" data-a="sheetClose">Übungen bearbeiten oder löschen</a><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
 }
 function addExtra(id) {
   if (!EX[id]) return;
@@ -2395,6 +2514,7 @@ function vMehr() {
   const items = [
     ['zeit', 'Zeitstrahl', 'Tag, Monat, Jahr: wann was war'],
     ['plaene', 'Trainingspläne', `${esc(curPlan().name)} · bearbeiten`],
+    ['uebungen', 'Übungen', 'Bearbeiten, löschen, ersetzen'],
     ['bilder', 'Motivationsbilder', imgs().length ? `${imgs().length} ${imgs().length === 1 ? 'Bild' : 'Bilder'} · stehen auf „Heute“ oben` : 'Eigene Bilder hochladen'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
     ['lesen', 'Tagebuch nachlesen', `${Object.values(S.journal).filter(jShown).length} Einträge zum Durchblättern`],
@@ -2534,11 +2654,11 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 21</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 22</p>`;
 }
 
 // ---------- views registry ----------
-const VIEWS = { heute: vHeute, training: vTraining, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, zeit: vZeit, bilder: vBilder, plaene: vPlaene, lesen: vLesen, planedit: vPlanEdit, nachtragen: vNachtragen };
+const VIEWS = { heute: vHeute, training: vTraining, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, zeit: vZeit, bilder: vBilder, plaene: vPlaene, lesen: vLesen, planedit: vPlanEdit, nachtragen: vNachtragen, uebungen: vUebungen };
 const AFTER = {
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); if (AUD) audUI(); },
@@ -2667,6 +2787,71 @@ const ACT = {
   },
   vwStep: (d) => vwGo(Number(d.v) < 0 ? -1 : 1),
   vwClose: () => closeViewer(),
+  exEdit: (d) => {
+    const id = d.i, e = EX[id]; if (!e) return;
+    EXE = { id, name: e.custom ? (S.customEx[id] || {}).name || unhtml(e.name) : exName(id), type: typeOf(e), group: exGroup(id), inc: e.inc, rest: e.rest, cues: e.cues.map(unhtml).join('\n') };
+    sheet(exeHTML());
+  },
+  exNew: () => { EXE = { id: null, name: '', type: 'kg', group: 'none', inc: 2.5, rest: 90, cues: '' }; sheet(exeHTML()); },
+  exeType: (d) => { if (!XTYPES[d.v]) return; EXE.type = d.v; if (d.v === 'min') { EXE.group = 'cardio'; EXE.rest = 0; } else if (EXE.group === 'cardio') EXE.group = 'none'; sheet(exeHTML()); },
+  exeGroup: (d) => { if (!GROUPS[d.v] && d.v !== 'cardio' && d.v !== 'none') return; EXE.group = d.v; sheet(exeHTML()); },
+  exeSave: () => {
+    const E = EXE, name = E.name.trim().slice(0, 40);
+    if (!name) { toast('Gib der Übung einen Namen'); const i = $('#exen'); if (i) i.focus(); return; }
+    const id = E.id || 'c_' + uid(), own = !E.id || EX[id].custom, b = own ? null : EX0[id];
+    const m = Object.assign({}, S.exMod[id] || {});
+    if (own) { S.customEx[id] = { name, type: E.type }; regCustom({ [id]: S.customEx[id] }); }
+    else {
+      if (name !== unhtml(b.name)) m.name = name; else delete m.name;
+      if (E.type !== typeOf(b)) m.type = E.type; else delete m.type;
+    }
+    const t = XTYPES[E.type];
+    const g0 = E.type === 'min' ? 'cardio' : Object.keys(GROUP_EX).find((g) => GROUP_EX[g].includes(id)) || 'none';
+    if (E.group !== g0) m.group = E.group; else delete m.group;
+    const restB = t.kind === 'cardio' ? 0 : own || m.type ? 90 : b.rest, r = Math.round(Number(E.rest));
+    if (Number.isFinite(r) && r !== restB && t.kind !== 'cardio') m.rest = Math.min(600, Math.max(0, r)); else delete m.rest;
+    const incB = own || m.type ? t.inc : b.inc, n = Number(String(E.inc).replace(',', '.'));
+    if (E.type === 'kg' && Number.isFinite(n) && n !== incB) m.inc = n; else delete m.inc;
+    const cues = E.cues.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 6), cuesB = own ? [] : b.cues.map(unhtml);
+    if (cues.join('\n') !== cuesB.join('\n')) m.cues = cues; else delete m.cues;
+    if (Object.keys(m).length) S.exMod[id] = m; else delete S.exMod[id];
+    S.exMod = cleanExMod(S.exMod);
+    EXE = null; exMods(); closeSheet(); toast('Gespeichert'); render();
+  },
+  exReset: () => { if (!EXE || !EXE.id) return; delete S.exMod[EXE.id]; S.exMod = Object.assign({}, S.exMod); EXE = null; exMods(); closeSheet(); toast('Original wiederhergestellt'); render(); },
+  exDelAsk: () => { if (!EXE || !EXE.id) return; EXD = { id: EXE.id, swap: null }; sheet(exdHTML()); },
+  exdSwap: (d) => { if (!liveEx(d.v)) return; EXD.swap = EXD.swap === d.v ? null : d.v; sheet(exdHTML()); },
+  exdGo: () => {
+    const id = EXD.id, m = Object.assign({}, S.exMod[id] || {}, { hidden: true });
+    if (EXD.swap) m.swap = EXD.swap; else delete m.swap;
+    S.exMod = Object.assign({}, S.exMod, { [id]: m });
+    const w = S.settings.warmup;
+    if (w && w.id === id) { S.settings.warmup = EXD.swap && EX[EXD.swap].kind === 'cardio' ? { id: EXD.swap, min: w.min } : null; S.settings.changedAt = Date.now(); }
+    const sw = EXD.swap;
+    EXD = null; EXE = null; exMods(); closeSheet(); toast(sw ? `Gelöscht, dafür ${unhtml(EX[sw].name)}` : 'Gelöscht'); render();
+  },
+  exBack: (d) => {
+    const m = Object.assign({}, S.exMod[d.i] || {}); delete m.hidden; delete m.swap;
+    const x = Object.assign({}, S.exMod); if (Object.keys(m).length) x[d.i] = m; else delete x[d.i];
+    S.exMod = x; exMods(); toast('Wiederhergestellt'); render();
+  },
+  woSwap: () => { if (!S.active) return; WSW = false; sheet(wswHTML()); },
+  woSwapKeep: () => { WSW = !WSW; sheet(wswHTML()); },
+  woSwapGo: (d) => {
+    const A = S.active; if (!A) return;
+    const old = A.exIds[A.idx], nid = d.v;
+    if (!liveEx(nid) || A.exIds.includes(nid) || A.sets[old].some((s) => s.done)) return;
+    const ot = tgOf(A, old), t = Object.assign({ id: nid, rest: EX[nid].rest }, target(nid, A.phase));
+    if (EX[nid].kind === EX[old].kind) Object.assign(t, { sets: ot.sets, lo: ot.lo, hi: ot.hi, rir: ot.rir });
+    const s = suggest(nid, A.phase, t);
+    A.exIds[A.idx] = nid; A.tg = Object.assign({}, A.tg, { [nid]: t }); delete A.tg[old];
+    A.notes[nid] = s.note; delete A.notes[old];
+    A.sets[nid] = Array.from({ length: t.sets }, () => ({ kg: s.kg, reps: s.reps, done: false })); delete A.sets[old];
+    if ((A.xids || []).includes(old)) A.xids = A.xids.map((x) => (x === old ? nid : x));
+    if (WSW) { S.exMod = Object.assign({}, S.exMod, { [old]: Object.assign({}, S.exMod[old] || {}, { hidden: true, swap: nid }) }); applyExMod(S.exMod, S.customEx); }
+    const keep = WSW; WSW = false; changed(); save(); closeSheet();
+    toast(keep ? 'Getauscht, auch in deinen Plänen' : 'Für heute getauscht'); render();
+  },
   exPick: () => { NX = { name: '', type: 'kg' }; sheet(exPickHTML()); },
   exAdd: (d) => addExtra(d.i),
   exRm: (d) => removeExtra(d.i),
@@ -3313,6 +3498,10 @@ document.addEventListener('click', (e) => {
 const FIELD = {
   setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = toVal(v); woAct(); saveSoon(); },
   weSet: (v, d) => { const w = findWo(d.w); if (!w || !w.sets[d.x] || !w.sets[d.x][Number(d.i)]) return; w.sets[d.x][Number(d.i)][d.k] = toVal(v); w.edited = Date.now(); saveSoon(); },
+  exeName: (v) => { if (EXE) EXE.name = v; },
+  exeInc: (v) => { if (EXE) EXE.inc = v; },
+  exeRest: (v) => { if (EXE) EXE.rest = v; },
+  exeCues: (v) => { if (EXE) EXE.cues = v; },
   weTime: (v, d) => {
     const w = findWo(d.w); if (!w || !/^\d\d:\d\d$/.test(v)) return;
     const [f, t] = woSpan(w), from = tsAt(w.date, v);

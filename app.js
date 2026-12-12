@@ -71,7 +71,7 @@ function cleanActive(a) {
     tg: isObj(a.tg) ? Object.fromEntries(Object.entries(a.tg).filter(([id, t]) => exIds.includes(id) && isObj(t)).map(([id, t]) => [id, cleanTg(Object.assign({}, t, { id }))])) : {},
     sets, notes, idx: Math.min(exIds.length - 1, Math.max(0, Math.round(numOr(a.idx, 0)))),
     before: lvl(a.before), after: lvl(a.after), note: str(a.note), startedAt: numOr(a.startedAt, Date.now()), finishing: !!a.finishing,
-    act0: numOr(a.act0), act1: numOr(a.act1),
+    act0: numOr(a.act0), act1: numOr(a.act1), past: !!a.past, groups: Array.isArray(a.groups) ? a.groups.filter((g) => GROUPS[g]) : [],
   });
 }
 function cleanJournal(j) {
@@ -113,6 +113,7 @@ function normalize(raw) {
     medSrc: rs.medSrc === 'audio' ? 'audio' : 'timer',
     plan: typeof rs.plan === 'string' && (PLANS[rs.plan] || s.customPlans[rs.plan]) ? rs.plan : 'start',
     planStart: isDay(rs.planStart) ? rs.planStart : null,
+    warmup: isObj(rs.warmup) && EX[rs.warmup.id] && EX[rs.warmup.id].kind === 'cardio' ? { id: rs.warmup.id, min: Math.min(60, Math.max(1, Math.round(numOr(rs.warmup.min, 10)))) } : null,
     times,
     lastExport: isDay(rs.lastExport) ? rs.lastExport : null,
     encBackup: rs.encBackup === undefined ? true : !!rs.encBackup,
@@ -126,6 +127,7 @@ function normalize(raw) {
       phase: [1, 2, 3].includes(Number(w.phase)) ? Number(w.phase) : 1, sets: cleanSets(w.sets),
       before: lvl(w.before), after: lvl(w.after), note: str(w.note), startedAt, endedAt: numOr(w.endedAt, startedAt),
       gymFrom: numOr(w.gymFrom), gymTo: numOr(w.gymTo), gymSrc: GYM_SRC[w.gymSrc] ? w.gymSrc : null,
+      groups: Array.isArray(w.groups) ? w.groups.filter((g) => GROUPS[g] || g === 'cardio').slice(0, 8) : [], quick: !!w.quick,
     });
   });
   s.meditations = arr('meditations').filter((m) => isDay(m.date)).map((m) => Object.assign({}, m, {
@@ -388,6 +390,7 @@ const TARGETS = {
   acc: { 1: [3, 8, 12], 2: [3, 8, 12], 3: [3, 6, 10] },
   core: { 1: [3, 8, 10], 2: [3, 10, 12], 3: [3, 10, 12] },
   carry: { 1: [3, 30, 40], 2: [3, 40, 50], 3: [3, 40, 60] },
+  cardio: { 1: [1, 10, 10], 2: [1, 10, 10], 3: [1, 10, 10] },
 };
 const RIR = { 1: '3–4', 2: '2–3', 3: '1–2' };
 const weekNo = (d = today()) => Math.max(1, Math.floor(diffDays(monday(S.settings.start), monday(d)) / 7) + 1);
@@ -398,7 +401,7 @@ const PHASE_INFO = {
   3: 'Kraftphase: wenige, schwere Wiederholungen (3–6) mit 1–2 Reserve. Alle 6–8 Wochen eine leichte Woche einlegen.',
 };
 const dayList = (day, ph) => (day === 'A' ? [ph === 1 ? 'goblet' : 'squat', 'bench', 'row', 'rdl', 'deadbug'] : ['trapbar', 'ohp', 'latpull', 'lunge', 'farmer']);
-const target = (id, ph) => { const [sets, lo, hi] = TARGETS[EX[id].kind][ph]; return { sets, lo, hi, rir: RIR[ph] }; };
+const target = (id, ph) => { const k = EX[id].kind, [sets, lo, hi] = (TARGETS[k] || TARGETS.acc)[ph]; return { sets, lo, hi, rir: k === 'cardio' ? '' : RIR[ph] }; };
 const repUnit = (id) => EX[id].repUnit || 'Wdh.';
 // last done sets of an exercise; with ctx the same plan day counts first ("exact"), else any earlier one
 function lastSets(id, ctx) {
@@ -417,6 +420,8 @@ const PAUSE_DAYS = 10;
 const daysSinceTraining = () => { const l = S.workouts[S.workouts.length - 1]; return l ? diffDays(l.date, today()) : null; };
 function suggest(id, ph, tg, ctx) {
   const ex = EX[id], t = tg || target(id, ph), last = lastSets(id, ctx);
+  // cardio: the planned minutes, no progression
+  if (ex.kind === 'cardio') return { kg: null, reps: t.lo, note: last ? `Letztes Mal ${last.sets.map((s) => s.reps).join(' / ')} Min.` : 'Locker einlaufen, du solltest noch sprechen können.' };
   if (!last && id === 'squat') {
     const g = lastSets('goblet');
     if (g) {
@@ -442,15 +447,23 @@ function suggest(id, ph, tg, ctx) {
   if (allTop && ex.bw) { const up = ex.kind === 'carry' ? 5 : 2; return { kg: null, reps: Math.max(...reps.map((r) => Number(r) || 0)) + up, note: `Letztes Mal ${lastTxt}. Alles geschafft: <b>heute +${up} ${repUnit(id)}</b>${ex.kind === 'carry' ? '' : ' oder langsamer ausführen'}.` }; }
   return { kg: ex.bw ? null : kg, reps: Math.min(t.hi, Math.max(t.lo, Number(reps[0]) || t.lo)), note: `Letztes Mal ${lastTxt}.`, prev: `Letztes Mal ${lastTxt}.` };
 }
-function startWorkout(day, before) {
-  const P = curPlan(), keys = planDays(P);
-  if (!keys.includes(day)) day = nextDay();
-  const w = weekNo(), ph = planPhase(P), plan = dayPlan(P, day), ids = plan.map((x) => x.id), sets = {}, notes = {}, tg = {};
+function startWorkout(day, before, opt = {}) {
+  let P = curPlan();
+  const keys = planDays(P), groups = (opt.groups || []).filter((g) => GROUPS[g]);
+  if (!groups.length && !keys.includes(day)) day = nextDay();
+  const ph = planPhase(P);
+  let plan;
+  if (groups.length) { plan = freeList(groups, opt.drop).map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph))); P = { id: 'frei' }; day = groupsLabel(groups); }
+  else plan = dayPlan(P, day);
+  const wu = warmTg();
+  if (wu && !plan.some((t) => t.id === wu.id)) plan = [wu].concat(plan);
+  const date = opt.date || today();
+  const w = weekNo(date), ids = plan.map((x) => x.id), sets = {}, notes = {}, tg = {};
   plan.forEach((t) => { tg[t.id] = t; });
   const xids = extrasToday().filter((id) => !ids.includes(id));
   xids.forEach((id) => { tg[id] = Object.assign({ id, rest: EX[id].rest }, target(id, ph)); });
   ids.push(...xids);
-  const gap = daysSinceTraining(), easy = gap != null && gap >= PAUSE_DAYS, dl = isDeload(P);
+  const gap = daysSinceTraining(), easy = !opt.date && gap != null && gap >= PAUSE_DAYS, dl = !groups.length && isDeload(P);
   ids.forEach((id) => {
     const t = tg[id], s = suggest(id, ph, t, { plan: P.id, day });
     // after a long break or in a light week: about 10 % lighter
@@ -459,14 +472,14 @@ function startWorkout(day, before) {
     notes[id] = s.note;
     sets[id] = Array.from({ length: t.sets }, () => ({ kg: s.kg, reps: s.reps, done: false }));
   });
-  S.active = { id: uid(), plan: P.id, date: today(), day, week: w, phase: ph, exIds: ids, xids, tg, sets, notes, idx: 0, before, startedAt: Date.now() };
+  S.active = { id: uid(), plan: P.id, date, day, week: w, phase: ph, exIds: ids, xids, tg, sets, notes, idx: 0, before, startedAt: Date.now(), past: !!opt.date, groups };
   S.extra = null;
   save();
 }
 
 // ---------- router ----------
-const ROUTES = ['heute', 'training', 'ruhe', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'moment', 'zeit', 'bilder', 'plaene', 'lesen'];
-const TAB_OF = { heute: 'heute', training: 'training', ruhe: 'med', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training', lesen: 'tagebuch' };
+const ROUTES = ['heute', 'training', 'tagebuch', 'mehr', 'meditation', 'rueckblick', 'schatz', 'verlauf', 'einstellungen', 'plan', 'zeit', 'bilder', 'plaene', 'lesen', 'planedit', 'nachtragen'];
+const TAB_OF = { heute: 'heute', training: 'training', meditation: 'med', tagebuch: 'tagebuch', plaene: 'training', planedit: 'training', lesen: 'tagebuch' };
 let route = 'heute', lastRoute = null;
 const ENTER = {
   tagebuch: () => { jDate = jPending && jPending <= today() ? jPending : today(); jPending = null; jStep = 0; },
@@ -487,8 +500,7 @@ function render() {
   route = ROUTES.includes(h) ? h : 'heute';
   if (route !== lastRoute) { if (ENTER[route]) ENTER[route](); lastRoute = route; }
   observers.forEach((o) => o.disconnect()); observers = [];
-  if (route !== 'ruhe') stopBreath();
-  document.body.classList.toggle('immersive', route === 'ruhe' || (route === 'meditation' && (!!MED || !!AUD)));
+  document.body.classList.toggle('immersive', route === 'meditation' && (!!MED || !!AUD));
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (TAB_OF[route] || 'mehr')));
   try {
     $('#view').innerHTML = VIEWS[route]();
@@ -516,7 +528,6 @@ function randomGem(exclude) {
   return g.length ? g[Math.floor(Math.random() * g.length)] : null;
 }
 const gemHTML = (g) => `<div class="gem"><p>${esc(g.person)}</p>${g.meaning ? `<p class="muted small">${esc(g.meaning)}</p>` : ''}<p class="tiny">${fmtDate(g.d)}</p></div>`;
-const openCalm = () => S.calm.filter((c) => !c.logged && Date.now() - c.ts < 48 * 3600e3).pop();
 
 // ---------- HEUTE ----------
 function vHeute() {
@@ -542,8 +553,6 @@ function vHeute() {
   }
   const last = newestEntry(S), away = last ? Math.floor((Date.now() - last) / 864e5) : 0;
   if (away >= 7) cards.push(`<article class="card soft"><h3>Schön, dass du wieder da bist</h3><p class="small" style="margin:0">${away} Tage Pause sind kein Rückschritt. Fang klein an: ein Anspannungs-Wert, fünf Minuten Meditation oder ein leichteres Training.</p></article>`);
-  const oc = openCalm();
-  if (oc) cards.push(`<article class="card"><div class="card-when">Ruhe-Moment um ${fmtTime(oc.ts)}</div><h3>Kurz festhalten, was passiert ist?</h3><p class="small muted">Zwei Minuten, ohne Urteil. Daraus lernst du deine Muster kennen.</p><div class="row"><a class="btn" href="#moment">Festhalten</a><button class="link" data-a="calmSkip" data-ts="${oc.ts}">Nicht nötig</button></div></article>`);
 
   const medCard = `<article class="card ${hr < 12 ? 'hi' : ''}"><div class="card-when">Meditation</div><h3>${S.settings.medMin} Minuten Ruhe</h3><p class="small muted">${MODES[S.settings.medMode].name}. Mit Anleitung oder deinem eigenen Audio.</p><a class="btn ${hr < 12 ? 'light' : ''}" href="#meditation">Starten</a></article>`;
   const day = S.active ? S.active.day : nextDay();
@@ -591,10 +600,47 @@ function vHeute() {
   ${g ? `<h2>Aus deiner Schatzkiste</h2>${gemHTML(g)}` : ''}`;
 }
 
+// ---------- MUSKELGRUPPEN ----------
+const GROUPS = { brust: 'Brust', ruecken: 'Rücken', schultern: 'Schultern', bizeps: 'Bizeps', trizeps: 'Trizeps', beine: 'Beine & Po', bauch: 'Bauch' };
+const GROUP_EX = {
+  brust: ['bench', 'inclinedb', 'fly', 'pushup', 'dips'],
+  ruecken: ['latpull', 'row', 'dbrow', 'pullup', 'deadlift', 'backext'],
+  schultern: ['ohp', 'lateral', 'revfly', 'facepull'],
+  bizeps: ['curl', 'hammer'],
+  trizeps: ['triceps', 'ohtri', 'dips'],
+  beine: ['squat', 'legpress', 'legcurl', 'rdl', 'lunge', 'legext', 'hipthrust', 'calf', 'goblet', 'trapbar'],
+  bauch: ['crunch', 'plank', 'legraise', 'deadbug'],
+};
+const GROUP_N = { brust: 3, ruecken: 3, schultern: 3, beine: 4, bizeps: 2, trizeps: 2, bauch: 2 };
+const cardioIds = () => Object.keys(EX).filter((id) => EX[id].kind === 'cardio');
+const groupsLabel = (gs) => gs.map((g) => GROUPS[g] || 'Cardio').join(' + ');
+// the exercises for freely chosen groups: the main one stays, the others rotate so it does not get boring
+function freeList(groups, drop) {
+  const out = [];
+  groups.forEach((g) => {
+    const all = GROUP_EX[g].filter((id) => EX[id] && !out.includes(id));
+    const times = S.workouts.filter((w) => (w.groups || []).includes(g)).length;
+    const rest = all.slice(1), k = rest.length ? times % rest.length : 0;
+    const order = all.slice(0, 1).concat(rest.slice(k), rest.slice(0, k));
+    order.slice(0, GROUP_N[g] || 3).forEach((id) => { if (!out.includes(id)) out.push(id); });
+  });
+  return out.filter((id) => !(drop || []).includes(id));
+}
+let FREE = { groups: [], drop: [] }; // groups chosen on the training screen instead of the plan day
+let PAST = null; // { d } while a training for an earlier day is being entered
+// warm-up before every training, e.g. 10 minutes treadmill
+const warmTg = () => { const w = S.settings.warmup; return w && EX[w.id] ? { id: w.id, sets: 1, lo: w.min, hi: w.min, rir: '', rest: 0 } : null; };
+function warmupHTML() {
+  return `<h3>Aufwärmen vor jedem Training</h3><p class="small muted">Steht dann automatisch als erste Übung im Training, in Minuten.</p>
+    <div class="chips" style="margin:10px 0">${cardioIds().map((id) => `<button class="chip ${(S.settings.warmup || {}).id === id ? 'on' : ''}" data-a="warmDev" data-v="${id}">${EX[id].name}</button>`).join('')}</div>
+    <div class="chips">${[5, 8, 10, 15, 20].map((n) => `<button class="chip ${(S.settings.warmup || {}).min === n ? 'on' : ''}" data-a="warmMin" data-v="${n}">${n} Min.</button>`).join('')}</div>
+    <div class="sheet-acts col"><button class="btn" data-a="sheetClose">Fertig</button><button class="link" data-a="warmOff">Ohne Aufwärmen</button></div>`;
+}
+
 // ---------- GYM-ZEIT ----------
 // time in the gym: from the music (started up to 30 min before the first entry, stopped up to 15 min after the last one)
 // and from the entries (first to last tapped set); without either, from "Training starten" on
-const GYM_SRC = { musik: 'gemessen an Musik und Einträgen', eintraege: 'gemessen an deinen Einträgen', start: 'ab Trainingsstart' };
+const GYM_SRC = { musik: 'gemessen an Musik und Einträgen', eintraege: 'gemessen an deinen Einträgen', start: 'ab Trainingsstart', manuell: 'nachgetragen' };
 function gymSpan(A, now) {
   let from, to, src;
   if (A.act0) { from = A.startedAt <= A.act0 && A.act0 - A.startedAt <= 20 * 6e4 ? A.startedAt : A.act0 - 3 * 6e4; to = A.act1 || A.act0; src = 'eintraege'; }
@@ -751,21 +797,27 @@ let dayOverride = null;
 function vTraining() {
   if (S.active) return S.active.finishing ? vFinish() : vWorkout();
   const P = curPlan(), w = weekNo(), ph = planPhase(P), keys = planDays(P), day = keys.includes(dayOverride) ? dayOverride : nextDay();
-  const plan = dayPlan(P, day), ids = plan.map((x) => x.id), xs = extrasToday().filter((id) => !ids.includes(id)), deload = isDeload(P);
+  const free = FREE.groups.length > 0;
+  const plan = free ? freeList(FREE.groups, FREE.drop).map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph))) : dayPlan(P, day);
+  const ids = plan.map((x) => x.id), xs = extrasToday().filter((id) => !ids.includes(id)), deload = !free && isDeload(P), wu = warmTg();
   const mins = Math.max(10, Math.round(plan.concat(xs.map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph)))).reduce((s, t) => s + t.sets * ((t.rest || 90) + 45), 0) / 300) * 5);
   const recent = S.workouts.slice(-6).reverse();
   const gap = daysSinceTraining(), lastPh = S.workouts.length ? S.workouts[S.workouts.length - 1].phase : ph;
   return `${musBar()}
+  ${PAST ? `<article class="card hi past-bar"><div class="card-when">Nachtragen</div><h3>Training für ${fmtDate(PAST.d)}</h3><p class="small" style="margin:0 0 8px">Wähle Plan-Tag oder Muskelgruppen und trag die Sätze ein. Uhrzeit und Dauer fragt die App am Ende.</p><button class="link" data-a="pastOff">Abbrechen</button></article>` : ''}
   ${lastSummary ? `<article class="card soft"><h3>Gespeichert ✓</h3><p class="small" style="margin:0">${lastSummary}</p></article>` : ''}
   ${!lastSummary && gap != null && gap >= PAUSE_DAYS ? `<article class="card soft"><h3>Schön, dass du wieder da bist</h3><p class="small" style="margin:0">Dein letztes Training war vor ${gap} Tagen. Die Vorschläge sind heute etwa 10 % leichter, damit du sauber wieder reinkommst. Nächstes Mal geht es normal weiter.</p></article>` : ''}
   ${!lastSummary && P.legacy && ph > lastPh ? `<article class="card hi"><div class="card-when">Neue Phase</div><h3>Phase ${ph}: ${PHASE_NAME[ph]}</h3><p class="small" style="margin:0">${PHASE_INFO[ph]}</p></article>` : ''}
   ${!lastSummary && deload ? `<article class="card soft"><h3>Leichte Woche</h3><p class="small" style="margin:0">Jede ${P.deload}. Woche: weniger Sätze, etwa 10 % leichter, mehr Reserve. So erholen sich Gelenke und Nerven, danach geht es frisch weiter.</p></article>` : ''}
   <a class="plan-pill" href="#plaene"><span>${esc(P.name)}</span><span class="chev">›</span></a>
   <p class="muted small" style="margin:0">${P.legacy ? `Woche ${w} · Phase ${ph}: ${PHASE_NAME[ph]}` : `Woche ${planWeek()} im Plan`} · etwa ${mins} Min.</p>
-  <h1>${esc(dayLabel(P, day))}</h1>
+  <h1>${free ? esc(groupsLabel(FREE.groups)) : esc(dayLabel(P, day))}</h1>
+  ${free ? '<p class="small muted" style="margin-top:-6px">Frei gewählt statt Plan-Tag. Der Plan macht danach normal weiter. <button class="link" data-a="freeOff" style="display:inline;padding:0">Zurück zum Plan</button></p>' : ''}
   <p class="lead small" ${P.legacy ? '' : 'hidden'}>${ph === 1 ? 'Technik vor Gewicht. Jeder Satz endet mit 3–4 Wiederholungen Reserve.' : ph === 2 ? 'Grundübungen schwerer, Hilfsübungen im Volumen. 2–3 Wiederholungen Reserve.' : 'Kraftphase: wenige, schwere Wiederholungen. Alle 6–8 Wochen eine leichte Woche.'}</p>
   <article class="card">
-    ${plan.map((t) => { const id = t.id; return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name}</div><div class="tiny">${t.sets} × ${t.lo}${t.hi !== t.lo ? '–' + t.hi : ''} ${repUnit(id)}</div></div></div>`; }).join('')}
+    ${wu && !ids.includes(wu.id) ? `<div class="ex-row"><div class="th">${thumbSVG(wu.id)}</div><div class="grow"><div class="nm">${EX[wu.id].name} <span class="xtag">Aufwärmen</span></div><div class="tiny">${wu.lo} Min.</div></div><button class="x-rm" data-a="warmEdit" aria-label="Aufwärmen ändern">✎</button></div>` : ''}
+    ${plan.map((t) => { const id = t.id; return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name}</div><div class="tiny">${t.sets} × ${t.lo}${t.hi !== t.lo ? '–' + t.hi : ''} ${repUnit(id)}</div></div>${free ? `<button class="x-rm" data-a="freeDrop" data-i="${esc(id)}" aria-label="Heute weglassen">✕</button>` : ''}</div>`; }).join('')}
+    ${wu ? '' : '<button class="link" data-a="warmEdit">+ Aufwärmen, z. B. Laufband in Minuten</button>'}
     ${xs.map((id) => { const t = target(id, ph); return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name} <span class="xtag">dazu</span></div><div class="tiny">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)}</div></div><button class="x-rm" data-a="exRm" data-i="${esc(id)}" aria-label="Wieder entfernen">✕</button></div>`; }).join('')}
     <button class="link" data-a="exPick">+ Übung für heute dazu</button>
   </article>
@@ -774,8 +826,9 @@ function vTraining() {
     <h3>Anspannung vorher</h3>
     <p class="tiny" style="margin-bottom:10px">Ein Tipp genügt. Nach dem Training fragt die App noch einmal.</p>
     ${scaleChips('pre', preBefore)}
-    <button class="btn block mt" data-a="startWo" data-day="${esc(day)}">Training starten</button>
-    ${keys.length === 2 ? keys.filter((k) => k !== day).map((k) => `<button class="link" data-a="swapDay" data-day="${esc(k)}">Stattdessen ${esc(dayLabel(P, k))}</button>`).join('') : `<details class="swap"><summary>Anderen Tag wählen</summary><div class="chips" style="margin-top:8px">${keys.filter((k) => k !== day).map((k) => `<button class="chip" data-a="swapDay" data-day="${esc(k)}">${esc(dayLabel(P, k))}</button>`).join('')}</div></details>`}
+    <button class="btn block mt" data-a="startWo" data-day="${esc(day)}">${PAST ? 'Nachtragen starten' : 'Training starten'}</button>
+    ${free ? '' : keys.length === 2 ? keys.filter((k) => k !== day).map((k) => `<button class="link" data-a="swapDay" data-day="${esc(k)}">Stattdessen ${esc(dayLabel(P, k))}</button>`).join('') : `<details class="swap"><summary>Anderen Tag wählen</summary><div class="chips" style="margin-top:8px">${keys.filter((k) => k !== day).map((k) => `<button class="chip" data-a="swapDay" data-day="${esc(k)}">${esc(dayLabel(P, k))}</button>`).join('')}</div></details>`}
+    <details class="swap" ${free ? 'open' : ''}><summary>Muskelgruppen frei wählen (2)</summary><div class="chips" style="margin-top:8px">${Object.entries(GROUPS).map(([k, n]) => `<button class="chip ${FREE.groups.includes(k) ? 'on' : ''}" data-a="freeGroup" data-v="${k}">${n}</button>`).join('')}</div></details>
   </article>
   <article class="card soft"><h3>Satz-Ritual</h3><p class="small" style="margin:0">Gleicher Aufbau · zwei tiefe Atemzüge · dein Stichwort · erst dann starten.</p></article>
   ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><button class="li li-btn" data-a="woEdit" data-w="${esc(woKey(x))}"><div class="grow"><b>${woLabel(x)}</b> · ${fmtShort(x.date)}<div class="tiny">${woMin(x)} Min. im Gym · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div><span class="chev">›</span></button></li>`).join('')}</ul></article><p class="tiny">Tippen zum Korrigieren oder Löschen.</p>` : ''}`;
@@ -785,6 +838,7 @@ function vWorkout() {
   const last = A.idx === A.exIds.length - 1, isX = (A.xids || []).includes(id), canRm = isX && !sets.some((s) => s.done);
   const q = encodeURIComponent(ex.video);
   return `${musBar()}
+  ${A.past ? `<p class="past-tag">Nachtrag für ${fmtDate(A.date)}</p>` : ''}
   <div class="wo-top">
     <div class="dots">${A.exIds.map((x, i) => `<i class="${i === A.idx ? 'c' : A.sets[x].every((s) => s.done) ? 'd' : ''}"></i>`).join('')}</div>
     <span class="tiny">${woLabel(A)} · ${A.idx + 1}/${A.exIds.length}</span>
@@ -833,6 +887,8 @@ function woEditHTML(w) {
     ${ex.map(([id, a]) => `<p class="small" style="margin:12px 0 4px"><b>${EX[id].name}</b></p>${a.map((x, i) => `<div class="edit-set ${EX[id].bw ? 'one' : ''}"><span class="tiny">${i + 1}.</span>
       ${EX[id].bw ? '' : `<label><input type="number" inputmode="decimal" step="any" min="0" value="${esc(x.kg ?? '')}" data-f="weSet" data-w="${k}" data-x="${id}" data-i="${i}" data-k="kg" aria-label="Gewicht Satz ${i + 1}"><small>${EX[id].unit}</small></label>`}
       <label><input type="number" inputmode="numeric" min="0" value="${esc(x.reps ?? '')}" data-f="weSet" data-w="${k}" data-x="${id}" data-i="${i}" data-k="reps" aria-label="Wiederholungen Satz ${i + 1}"><small>${repUnit(id)}</small></label></div>`).join('')}`).join('')}
+    <div class="row"><label class="grow"><span class="f">Uhrzeit</span><input type="time" value="${fmtTime(woSpan(w)[0])}" data-f="weTime" data-w="${k}"></label>
+      <label class="grow"><span class="f">Dauer (Min.)</span><input type="number" inputmode="numeric" min="1" max="300" value="${woMin(w)}" data-f="weMin" data-w="${k}"></label></div>
     <label class="f" for="wenote">Notiz</label><textarea id="wenote" data-f="weNote" data-w="${k}">${esc(w.note)}</textarea>
     <div class="sheet-acts col"><button class="btn" data-a="woEditDone">Fertig</button><button class="link" style="color:#b33a2f" data-a="woDel" data-w="${k}">Training löschen</button></div>`;
 }
@@ -846,10 +902,14 @@ function vFinish() {
   const A = S.active;
   const doneSets = A.exIds.reduce((n, id) => n + A.sets[id].filter((s) => s.done).length, 0);
   const g = gymSpan(A, Date.now()), gm = Math.max(1, Math.round((g.to - g.from) / 6e4));
+  if (A.past && !A.pastTime) { A.pastTime = '18:00'; A.pastMin = Math.max(20, Math.min(120, A.exIds.reduce((n, id) => n + A.sets[id].length * 3, 0))); }
   return `${musBar()}
   <h1>Geschafft</h1>
-  <p class="lead" style="margin-bottom:4px">${doneSets} ${doneSets === 1 ? "Satz" : "Sätze"} · ${gm} Min. im Gym</p>
-  <p class="tiny">${GYM_SRC[g.src]}</p>
+  ${A.past ? `<p class="lead" style="margin-bottom:4px">${doneSets} ${doneSets === 1 ? "Satz" : "Sätze"} · Nachtrag für ${fmtDate(A.date)}</p>
+  <article class="card"><div class="row"><label class="grow"><span class="f">Uhrzeit</span><input type="time" value="${esc(A.pastTime)}" data-f="pastTime"></label>
+    <label class="grow"><span class="f">Dauer (Min.)</span><input type="number" inputmode="numeric" min="5" max="300" value="${esc(A.pastMin)}" data-f="pastMin"></label></div></article>`
+  : `<p class="lead" style="margin-bottom:4px">${doneSets} ${doneSets === 1 ? "Satz" : "Sätze"} · ${gm} Min. im Gym</p>
+  <p class="tiny">${GYM_SRC[g.src]}</p>`}
   <article class="card"><h3>Anspannung jetzt</h3><p class="tiny" style="margin-bottom:10px">Vorher: ${A.before ?? '–'}</p>${scaleChips('post', A.after)}</article>
   <article class="card"><label class="f" style="margin-top:0" for="wonote">Notiz <small>Was lief gut, was zwickt? Optional.</small></label>
     <textarea id="wonote" data-f="woNote" placeholder="z. B. Schulter links etwas gespürt">${esc(A.note || '')}</textarea>
@@ -947,7 +1007,6 @@ function vMeditation() {
   ${medDoneInfo ? `<article class="card soft"><h3>${medDoneInfo} Minuten ✓</h3><p class="small">Wie angespannt bist du jetzt?</p>${scaleChips('medAfter', null)}</article>` : ''}
   <h1>Meditation</h1>
   <p class="lead small">Diese Woche: ${weekMin} Min. an ${weekDays} ${weekDays === 1 ? 'Tag' : 'Tagen'}</p>
-  <a class="calm-now" href="#ruhe"><span class="calm-now-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/></svg></span><div class="grow"><b>Sofort runterkommen</b><div class="small">30 Sekunden atmen, wenn es brodelt</div></div><span class="chev">›</span></a>
   ${sug && sug[0] !== th ? `<button class="sug" data-a="medMode" data-v="${sug[0]}"><span>Passt gerade: <b>${MODES[sug[0]].name}</b></span><span class="tiny">${esc(sug[1])}</span></button>` : ''}
   <h3 style="margin-bottom:8px">Thema</h3>
   <div class="themes">${Object.entries(MODES).map(([k, x]) => { const n = all.filter((a) => a.theme === k).length; return `<button class="theme ${th === k ? 'on' : ''}" data-a="medMode" data-v="${k}"><b>${x.name}</b><span>${x.short}${n ? ` · ${n} Audio${n > 1 ? 's' : ''}` : ''}</span></button>`; }).join('')}</div>
@@ -1018,66 +1077,6 @@ function medResume() {
   MED = { total: r.total, end: r.end, mode: r.mode, paused: r.paused, left: r.left, seg: 0, date: r.date };
   MED.iv = setInterval(medTick, 500);
   if (!MED.paused && MED.end > Date.now()) keepAwake(true);
-}
-
-// ---------- RUHE ----------
-let BR = null;
-let ruheStage = 'breath';
-function vRuhe() {
-  if (ruheStage === 'steps') {
-    return `<div class="night"><div class="night-in">
-      <h1>Gut. Und jetzt:</h1>
-      <ol class="steps5">
-        <li><div><b>Stopp</b><span class="muted small">Nichts sagen, nichts tun. Wenn möglich: Abstand, Raum verlassen.</span></div></li>
-        <li><div><b>Atmen</b><span class="muted small">Erledigt. Bei Bedarf noch eine Runde.</span></div></li>
-        <li><div><b>Bewegen</b><span class="muted small">10 Minuten zügig gehen. Gleichmäßig, nicht abreagieren.</span></div></li>
-        <li><div><b>Prüfen</b><span class="muted small">Welche drei anderen Erklärungen gibt es für das, was passiert ist?</span></div></li>
-        <li><div><b>Dann handeln</b><span class="muted small">Erst jetzt reden oder entscheiden.</span></div></li>
-      </ol>
-      <div style="margin-top:auto;display:grid;gap:10px">
-        <button class="btn ghost" data-a="ruheAgain">Noch eine Atemrunde</button>
-        <a class="btn" href="#moment">Festhalten, was passiert ist</a>
-        <a class="link" href="#heute" style="justify-content:center">Später, zurück zur App</a>
-      </div></div></div>`;
-  }
-  return `<div class="night"><div class="night-in">
-    <div class="row between"><span class="muted small">Physiologischer Seufzer</span><a class="link" href="#meditation">Schließen</a></div>
-    <div class="breath"><div class="breath-ring"><span id="brcue">Einatmen</span></div></div>
-    <p class="center muted" id="brn">Runde 1 von 3</p>
-    <p class="center tiny" style="max-width:340px;margin:0 auto 10px">Durch die Nase einatmen, oben kurz nachatmen, dann lang durch den Mund ausatmen.</p>
-  </div></div>`;
-}
-function startBreath() {
-  stopBreath();
-  const start = Date.now();
-  BR = setInterval(() => {
-    const el = (Date.now() - start) / 1000;
-    const c = $('#brcue'), n = $('#brn');
-    if (!c) return stopBreath();
-    if (el >= 27) { stopBreath(); ruheStage = 'steps'; render(); return; }
-    const p = el % 9;
-    c.textContent = p < 2 ? 'Einatmen' : p < 3 ? 'Nachatmen' : 'Lang ausatmen';
-    n.textContent = `Runde ${Math.floor(el / 9) + 1} von 3`;
-  }, 150);
-}
-function stopBreath() { if (BR) { clearInterval(BR); BR = null; } }
-
-// ---------- MOMENT (trigger log) ----------
-const SIGNALS = ['Kiefer', 'Schultern', 'Herzklopfen', 'Hitze', 'Fäuste', 'Schneller Atem', 'Tunnelblick', 'Lauter werden'];
-let TR = null;
-function vMoment() {
-  TR = TR || { situation: '', body: [], assumption: '', action: '', intensity: null, alt: '' };
-  return `
-  <h1>Moment festhalten</h1>
-  <p class="lead small">Kein Urteil, nur Beobachtung. Nach 3–4 Wochen werden Muster sichtbar.</p>
-  <label class="f" for="t1">Was ist passiert?</label><textarea id="t1" data-f="tr" data-k="situation" placeholder="Situation, Ort, wer war beteiligt">${esc(TR.situation)}</textarea>
-  <label class="f">Erste Körpersignale</label>
-  <div class="chips">${SIGNALS.map((s) => `<button class="chip ${TR.body.includes(s) ? 'on' : ''}" data-a="trBody" data-v="${s}">${s}</button>`).join('')}</div>
-  <label class="f" for="t3">Was habe ich dem anderen unterstellt?</label><textarea id="t3" data-f="tr" data-k="assumption" placeholder="z. B. Der will mich vorführen">${esc(TR.assumption)}</textarea>
-  <label class="f" for="t4">Was habe ich getan?</label><textarea id="t4" data-f="tr" data-k="action">${esc(TR.action)}</textarea>
-  <label class="f">Wie heftig? <small>1 = kaum · 10 = komplett ausgerastet</small></label>${scaleChips('trInt', TR.intensity)}
-  <label class="f" for="t6">Andere Erklärung, oder was hätte geholfen?</label><textarea id="t6" data-f="tr" data-k="alt">${esc(TR.alt)}</textarea>
-  <button class="btn block mt" data-a="trSave">Speichern</button>`;
 }
 
 // ---------- TAGEBUCH ----------
@@ -1189,7 +1188,6 @@ function weekStats(wk) {
   return {
     wos: wos.length, medMin: meds.reduce((a, m) => a + m.min, 0), medDays: new Set(meds.map((m) => m.date)).size, jd,
     avg: lv.length ? (lv.reduce((a, b) => a + b, 0) / lv.length) : null,
-    calm: S.calm.filter((c) => inW(dkey(new Date(c.ts)))).length,
   };
 }
 function vRueckblick() {
@@ -1202,7 +1200,7 @@ function vRueckblick() {
     <div class="stat"><b>${st.wos} / ${S.settings.trainDays.length}</b><span>Trainings</span></div>
     <div class="stat"><b>${st.medMin} Min.</b><span>Meditation an ${st.medDays} ${st.medDays === 1 ? 'Tag' : 'Tagen'}</span></div>
     <div class="stat"><b>${st.jd} / 7</b><span>Tagebuch-Tage</span></div>
-    <div class="stat"><b>${st.avg == null ? '–' : num(Math.round(st.avg * 10) / 10)}</b><span>Ø Anspannung · ${st.calm}× Atempause</span></div>
+    <div class="stat"><b>${st.avg == null ? '–' : num(Math.round(st.avg * 10) / 10)}</b><span>Ø Anspannung</span></div>
   </div>
   <label class="f" for="r1">Was hat mich diese Woche an Menschen positiv überrascht?</label><textarea id="r1" data-f="rv" data-k="surprise">${esc(r.surprise)}</textarea>
   <label class="f" for="r2">Wo lag ich mit meiner Erwartung an andere daneben?</label><textarea id="r2" data-f="rv" data-k="wrong">${esc(r.wrong)}</textarea>
@@ -1254,7 +1252,7 @@ function vVerlauf() {
   <article class="card"><table class="wk"><thead><tr><th>Woche</th><th>Training</th><th>Meditation</th><th>Tagebuch</th></tr></thead><tbody>
     ${weeks.map((wk) => { const s = weekStats(wk); return `<tr><td>${weekNo(wk)} · ${fmtShort(wk).slice(3)}</td><td>${s.wos}</td><td>${s.medMin} Min.</td><td>${s.jd}/7</td></tr>`; }).join('')}
   </tbody></table></article>
-  ${S.triggers.length ? `<h2>Festgehaltene Momente</h2>${S.triggers.slice().reverse().slice(0, 15).map((x) => `<details><summary>${fmtShort(dkey(new Date(x.ts)))} · Heftigkeit ${esc(x.intensity ?? '–')}</summary>${x.situation ? `<p><b>Situation:</b> ${esc(x.situation)}</p>` : ''}${(x.body || []).length ? `<p><b>Körper:</b> ${esc(x.body.join(', '))}</p>` : ''}${x.assumption ? `<p><b>Unterstellt:</b> ${esc(x.assumption)}</p>` : ''}${x.action ? `<p><b>Getan:</b> ${esc(x.action)}</p>` : ''}${x.alt ? `<p><b>Andere Erklärung:</b> ${esc(x.alt)}</p>` : ''}</details>`).join('')}` : ''}`;
+  `;
 }
 function tensionSeries() {
   const out = [];
@@ -1304,6 +1302,11 @@ const EX_ALIAS = {
   schraegbankdruecken: 'inclinedb', schraegbank: 'inclinedb', beinpresse: 'legpress', legpress: 'legpress', hipthrust: 'hipthrust', hipthrusts: 'hipthrust',
   facepull: 'facepull', facepulls: 'facepull', curl: 'curl', curls: 'curl', bizepscurl: 'curl', bizepscurls: 'curl', bizeps: 'curl', trizeps: 'triceps',
   trizepsdruecken: 'triceps', seitheben: 'lateral', wadenheben: 'calf', waden: 'calf', beinbeuger: 'legcurl', legcurl: 'legcurl', plank: 'plank', unterarmstuetz: 'plank',
+  liegestuetz: 'pushup', liegestuetze: 'pushup', pushup: 'pushup', pushups: 'pushup', butterfly: 'fly', flys: 'fly', dip: 'dips', dips: 'dips',
+  kurzhantelrudern: 'dbrow', einarmigesrudern: 'dbrow', hyperextension: 'backext', rueckenstrecker: 'backext', hammercurl: 'hammer', hammercurls: 'hammer',
+  trizepsueberkopf: 'ohtri', frenchpress: 'ohtri', beinstrecker: 'legext', legextension: 'legext', reversebutterfly: 'revfly', reverseflys: 'revfly',
+  crunch: 'crunch', crunches: 'crunch', beinheben: 'legraise', laufband: 'treadmill', treadmill: 'treadmill', ergometer: 'bike', fahrrad: 'bike',
+  fahrradergometer: 'bike', radfahren: 'bike', crosstrainer: 'crosstrainer', rudergeraet: 'rower', rower: 'rower', stepper: 'stairs',
 };
 function matchEx(name) {
   const n = normName(name);
@@ -1346,7 +1349,7 @@ function parsePlan(text) {
     day.ex.push({
       name, id: matchEx(name), sets, lo, hi, rir: rir ? rir.replace(/\s+/g, '').replace('-', '–') : '',
       rest: pause ? Math.min(600, Math.max(15, +pause)) : 0,
-      type: /\bSek/i.test(rest) ? 'sec' : /(Körpergewicht|Koerpergewicht|Eigengewicht|ohne Gewicht)/i.test(rest) ? 'bw' : 'kg',
+      type: /\bSek/i.test(rest) ? 'sec' : /\bMin/i.test(rest) ? 'min' : /(Körpergewicht|Koerpergewicht|Eigengewicht|ohne Gewicht)/i.test(rest) ? 'bw' : 'kg',
     });
   });
   out.days = out.days.filter((d) => d.ex.length).slice(0, 8);
@@ -1445,6 +1448,43 @@ Wadenheben 4x12-15 Reserve 1 Pause 60
 Dead Bug 3x10-12 Pause 60
 `,
 };
+PLAN_TXT.split2 = `Plan: Split · 2 Muskelgruppen pro Tag
+Stufe: Fortgeschritten
+Für: ab ca. 3 Monaten Training
+Pro Woche: 3-4
+Leichte Woche: alle 8 Wochen
+Info: Jeder Tag trainiert zwei Muskelgruppen, vier Tage reihum: Brust und Trizeps, Rücken und Bizeps, Beine und Bauch, Schultern und Bauch. Jede Gruppe bekommt viel Volumen und dann Ruhe bis zur nächsten Runde.
+
+Tag: Brust + Trizeps
+Bankdrücken 4x6-10 Reserve 2 Pause 150
+Schrägbankdrücken 3x8-12 Reserve 2 Pause 120
+Butterfly 3x10-15 Reserve 1-2 Pause 75
+Trizepsdrücken 3x10-12 Reserve 1-2 Pause 60
+Trizeps über Kopf 2x10-15 Reserve 1-2 Pause 60
+
+Tag: Rücken + Bizeps
+Latzug 4x8-12 Reserve 2 Pause 120
+Rudern am Kabel 3x8-12 Reserve 2 Pause 90
+Kurzhantelrudern 3x8-12 Reserve 2 Pause 90
+Bizeps-Curls 3x8-12 Reserve 1-2 Pause 60
+Hammercurls 2x10-15 Reserve 1-2 Pause 60
+
+Tag: Beine + Bauch
+Kniebeuge 4x6-10 Reserve 2 Pause 180
+Beinpresse 3x10-12 Reserve 2 Pause 120
+Beinbeuger 3x10-12 Reserve 1-2 Pause 60
+Wadenheben 3x12-15 Reserve 1-2 Pause 60
+Crunches 3x12-20 Pause 45
+Plank 3x30-60 Sek Pause 60
+
+Tag: Schultern + Bauch
+Schulterdrücken 4x6-10 Reserve 2 Pause 120
+Seitheben 3x12-15 Reserve 1-2 Pause 60
+Reverse Butterfly 3x12-15 Reserve 1-2 Pause 60
+Face Pulls 2x12-15 Reserve 1-2 Pause 60
+Beinheben 3x10-15 Pause 45
+Dead Bug 3x10-12 Pause 60
+`;
 const FORMAT_TXT = `# Zeilen mit # werden ignoriert
 Plan: Mein Plan
 Stufe: Fortgeschritten
@@ -1527,7 +1567,7 @@ function planToText(p) {
     L.push('', `Tag: ${dayLabel(p, k)}`);
     (p.legacy ? dayPlan(p, k) : p.days.find((d) => d.name === k).ex).forEach((e) => {
       const ex = EX[e.id];
-      L.push(`${exName(e.id)} ${e.sets}x${e.lo}${e.hi !== e.lo ? '-' + e.hi : ''}${e.rir ? ' Reserve ' + e.rir.replace('–', '-') : ''}${e.rest && !p.legacy ? ' Pause ' + e.rest : ''}${ex.repUnit === 'Sek.' ? ' Sek' : ''}${ex.custom && ex.bw && ex.repUnit !== 'Sek.' ? ' Körpergewicht' : ''}`);
+      L.push(`${exName(e.id)} ${e.sets}x${e.lo}${e.hi !== e.lo ? '-' + e.hi : ''}${e.rir ? ' Reserve ' + e.rir.replace('–', '-') : ''}${e.rest && !p.legacy ? ' Pause ' + e.rest : ''}${ex.repUnit === 'Sek.' ? ' Sek' : ex.repUnit === 'Min.' ? ' Min' : ''}${ex.custom && ex.bw && !ex.repUnit ? ' Körpergewicht' : ''}`);
     });
   });
   return L.join('\n') + '\n';
@@ -1546,7 +1586,7 @@ function vPlaene() {
     ${p.info ? `<p class="small muted">${esc(p.info)}</p>` : ''}
     <details><summary>${planDays(p).length} Trainingstage ansehen</summary>${planDaysHTML(p)}</details>
     ${p.id === cur.id ? '<p class="small" style="margin:12px 0 0"><b>✓ Dein aktueller Plan</b></p>' : `<button class="btn" data-a="planUse" data-i="${esc(p.id)}">Diesen Plan nehmen</button>`}
-    <div class="row wrap"><button class="link" data-a="planDl" data-i="${esc(p.id)}">Als Textdatei speichern</button>${p.custom ? `<button class="link" data-a="planDel" data-i="${esc(p.id)}" style="color:#b33a2f">Löschen</button>` : ''}</div>
+    <div class="row wrap"><button class="link" data-a="planEdit" data-i="${esc(p.id)}">Bearbeiten</button><button class="link" data-a="planDl" data-i="${esc(p.id)}">Als Textdatei speichern</button>${p.custom ? `<button class="link" data-a="planDel" data-i="${esc(p.id)}" style="color:#b33a2f">Löschen</button>` : ''}</div>
   </article>`).join('')}
   <h2>Eigener Plan</h2>
   <article class="card">
@@ -1565,6 +1605,115 @@ function vPlaene() {
     </details>
   </article>`;
 }
+// ---------- PLAN BEARBEITEN ----------
+let PE = null; // id of the plan in the editor
+// built-in plans are edited as an own copy; the original stays available
+function copyPlan(p) {
+  const id = 'p_' + uid();
+  const days = planDays(p).map((k) => ({ name: dayLabel(p, k).slice(0, 40), ex: (p.legacy ? dayPlan(p, k, true) : p.days.find((d) => d.name === k).ex).map((e) => cleanTg({ id: e.id, sets: e.sets, lo: e.lo, hi: e.hi, rir: e.rir, rest: p.legacy ? 0 : e.rest })) }));
+  S.customPlans[id] = { id, custom: true, name: (p.name + ' (eigen)').slice(0, 60), level: str(p.level), when: str(p.when), perWeek: str(p.perWeek), deload: p.deload || 0, info: str(p.info), days };
+  if (S.settings.plan === p.id) { S.settings.plan = id; S.settings.changedAt = Date.now(); }
+  save();
+  return id;
+}
+const peDayOf = (i) => { const p = S.customPlans[PE]; return p && p.days[Number(i)]; };
+function vPlanEdit() {
+  const p = S.customPlans[PE];
+  if (!p) return `<h1>Plan bearbeiten</h1><p class="empty">Diesen Plan gibt es nicht mehr.</p><a class="btn" href="#plaene">Zu den Plänen</a>`;
+  const num = (i, j, k, v, lbl) => `<label><input type="number" inputmode="numeric" min="1" max="${k === 'sets' ? 10 : 300}" value="${esc(v)}" data-f="peEx" data-i="${i}" data-j="${j}" data-k="${k}"><small>${lbl}</small></label>`;
+  return `
+  <a class="link" href="#plaene">‹ Alle Pläne</a>
+  <h1>Plan bearbeiten</h1>
+  <label class="f" for="pen">Name</label><input type="text" id="pen" maxlength="60" value="${esc(p.name)}" data-f="peName">
+  ${p.id === S.settings.plan ? '<p class="tiny">Das ist dein aktueller Plan. Änderungen gelten ab dem nächsten Training.</p>' : `<button class="btn ghost block mt" data-a="planUse" data-i="${esc(p.id)}">Diesen Plan nehmen</button>`}
+  ${p.days.map((d, i) => `<article class="card pe-day">
+    <div class="row"><input type="text" class="grow" maxlength="40" value="${esc(d.name)}" data-f="peDay" data-i="${i}" aria-label="Name von Trainingstag ${i + 1}">
+      ${p.days.length > 1 ? `<button class="link" data-a="peDayDel" data-i="${i}" style="color:#b33a2f">Tag löschen</button>` : ''}</div>
+    ${d.ex.map((e, j) => { const cardio = EX[e.id].kind === 'cardio'; return `<div class="pe-row">
+      <div class="pe-nm"><b class="grow">${EX[e.id].name}</b>${j > 0 ? `<button class="pe-b" data-a="peUp" data-i="${i}" data-j="${j}" aria-label="Nach oben">↑</button>` : ''}<button class="pe-b" data-a="peExDel" data-i="${i}" data-j="${j}" aria-label="Entfernen">✕</button></div>
+      <div class="pe-num">${cardio ? num(i, j, 'lo', e.lo, 'Minuten') : num(i, j, 'sets', e.sets, 'Sätze') + num(i, j, 'lo', e.lo, 'von') + num(i, j, 'hi', e.hi, 'bis ' + repUnit(e.id))}</div>
+    </div>`; }).join('')}
+    ${d.ex.length < 15 ? `<button class="link" data-a="peAdd" data-i="${i}">+ Übung</button>` : ''}
+  </article>`).join('')}
+  ${p.days.length < 8 ? '<button class="btn ghost block" data-a="peDayAdd">+ Trainingstag</button>' : ''}
+  <a class="btn block mt" href="#plaene">Fertig</a>
+  <p class="tiny center">Änderungen werden sofort gespeichert.</p>`;
+}
+function pePickHTML(i) {
+  const d = peDayOf(i); if (!d) return '';
+  const have = d.ex.map((e) => e.id), seen = new Set();
+  const chips = (ids) => ids.filter((id) => EX[id] && !have.includes(id)).map((id) => { seen.add(id); return `<button class="chip" data-a="peAddGo" data-i="${i}" data-v="${esc(id)}">${EX[id].name}</button>`; }).join('');
+  const blocks = [['Aufwärmen & Cardio', cardioIds()]].concat(Object.entries(GROUPS).map(([g, n]) => [n, GROUP_EX[g]]));
+  let html = blocks.map(([n, ids]) => { const h = chips(ids); return h ? `<p class="tiny" style="margin:12px 0 6px">${n}</p><div class="chips">${h}</div>` : ''; }).join('');
+  const rest = chips(Object.keys(EX).filter((id) => !seen.has(id)));
+  if (rest) html += `<p class="tiny" style="margin:12px 0 6px">Weitere und eigene</p><div class="chips">${rest}</div>`;
+  return `<h3>Übung für „${esc(d.name)}“</h3>${html}<div class="sheet-acts col"><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+
+// ---------- NACHTRAGEN (last 7 days) ----------
+let NT = null, NQ = null, NM = null, NC = null;
+const NT_DAYS = () => Array.from({ length: 8 }, (_, i) => addDays(today(), -i));
+const inNT = (d) => isDay(d) && d <= today() && d >= addDays(today(), -7);
+function tsAt(d, hm) {
+  const [h, m] = str(hm).split(':').map(Number), x = pdate(d);
+  x.setHours(Number.isFinite(h) ? h : 12, Number.isFinite(m) ? m : 0, 0, 0);
+  return x.getTime();
+}
+const freeTs = (list, ts) => { while (list.some((x) => x.ts === ts)) ts++; return ts; }; // the time is the key of an entry
+const medName = (m) => (m.mode === 'audio' ? (m.title || 'Eigenes Audio') : MODES[m.mode] ? MODES[m.mode].name : 'Meditation');
+function vNachtragen() {
+  if (!inNT(NT)) NT = today();
+  const d = NT;
+  const wos = S.workouts.filter((w) => w.date === d);
+  const meds = S.meditations.filter((m) => m.date === d).sort((p, q) => p.ts - q.ts);
+  const chk = S.checks.filter((x) => dOf(x.ts) === d).sort((p, q) => p.ts - q.ts);
+  const j = S.journal[d], mo = jMoments(j).length;
+  const li = (act, i, main, sub) => `<li><button class="li li-btn" data-a="${act}" ${i}><div class="grow"><b>${main}</b>${sub ? `<div class="tiny">${sub}</div>` : ''}</div><span class="chev">›</span></button></li>`;
+  const list = (items) => `<article class="card" style="padding:4px 14px"><ul class="list">${items.join('')}</ul></article>`;
+  return `
+  <h1>Nachtragen</h1>
+  <p class="lead small">Vergessen oder falsch eingetragen? Die letzten 7 Tage kannst du hier ergänzen und korrigieren.</p>
+  <div class="chips nt-days">${NT_DAYS().map((x, i) => `<button class="chip ${x === d ? 'on' : ''}" data-a="ntDay" data-v="${x}">${i === 0 ? 'Heute' : i === 1 ? 'Gestern' : fmtShort(x)}</button>`).join('')}</div>
+  <h2>Training</h2>
+  ${wos.length ? list(wos.map((w) => li('woEdit', `data-w="${esc(woKey(w))}"`, woLabel(w), `${fmtTime(woSpan(w)[0])} · ${woMin(w)} Min.${w.quick ? ' · ohne Sätze' : ''}`))) : '<p class="small muted">Kein Training an diesem Tag.</p>'}
+  <div class="row"><button class="btn ghost grow" data-a="ntQuick">+ Schnell</button><button class="btn ghost grow" data-a="ntFull" ${S.active ? 'disabled' : ''}>+ Mit Sätzen</button></div>
+  <p class="tiny">${S.active ? '„Mit Sätzen“ geht, sobald dein laufendes Training gespeichert ist.' : 'Schnell: Dauer und Muskelgruppen. Mit Sätzen: Übungen, Gewicht und Wiederholungen wie im Gym.'}</p>
+  <h2>Meditation</h2>
+  ${meds.length ? list(meds.map((m) => li('ntMedEdit', `data-i="${m.ts}"`, `${m.min} Min. · ${esc(medName(m))}`, fmtTime(m.ts)))) : '<p class="small muted">Keine Meditation an diesem Tag.</p>'}
+  <button class="btn ghost block" data-a="ntMed">+ Meditation</button>
+  <h2>Anspannung</h2>
+  ${chk.length ? list(chk.map((x) => li('ntChkEdit', `data-i="${x.ts}"`, `Anspannung ${x.level}`, `${fmtTime(x.ts)}${x.src === 'med' ? ' · nach der Meditation' : ''}`))) : '<p class="small muted">Kein Wert an diesem Tag.</p>'}
+  <button class="btn ghost block" data-a="ntChk">+ Anspannung</button>
+  <h2>Tagebuch</h2>
+  <article class="card"><p class="small" style="margin:0 0 10px">${jFilled(j) ? (mo ? `${mo} ${mo === 1 ? 'guter Moment' : 'gute Momente'} eingetragen.` : 'Eintrag vorhanden.') : 'Noch kein Eintrag.'}</p>
+    <button class="btn ghost block" data-a="ntJ">${jFilled(j) ? 'Öffnen und ändern' : 'Jetzt schreiben'}</button></article>`;
+}
+function nqHTML() {
+  const gs = Object.entries(GROUPS).concat([['cardio', 'Cardio']]);
+  return `<h3>Training nachtragen</h3><p class="tiny">${fmtDate(NT)} · ohne einzelne Sätze</p>
+    <div class="row"><label class="grow"><span class="f">Uhrzeit</span><input type="time" value="${esc(NQ.time)}" data-f="nqTime"></label>
+      <label class="grow"><span class="f">Dauer (Min.)</span><input type="number" inputmode="numeric" min="5" max="300" value="${esc(NQ.min)}" data-f="nqMin"></label></div>
+    <span class="f">Was hast du trainiert?</span>
+    <div class="chips">${gs.map(([k, n]) => `<button class="chip ${NQ.groups.includes(k) ? 'on' : ''}" data-a="nqGroup" data-v="${k}">${n}</button>`).join('')}</div>
+    <label class="f" for="nqn">Notiz <small>optional</small></label><textarea id="nqn" data-f="nqNote">${esc(NQ.note)}</textarea>
+    <div class="sheet-acts col"><button class="btn" data-a="nqSave">Speichern</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+function nmHTML() {
+  return `<h3>Meditation ${NM.orig != null ? 'ändern' : 'nachtragen'}</h3><p class="tiny">${fmtDate(NT)}</p>
+    <span class="f">Thema</span>
+    <div class="chips">${Object.entries(MODES).map(([k, m]) => `<button class="chip ${NM.mode === k ? 'on' : ''}" data-a="nmMode" data-v="${k}">${m.name}</button>`).join('')}<button class="chip ${NM.mode === 'audio' ? 'on' : ''}" data-a="nmMode" data-v="audio">Eigenes Audio</button></div>
+    <div class="row"><label class="grow"><span class="f">Minuten</span><input type="number" inputmode="numeric" min="1" max="180" value="${esc(NM.min)}" data-f="nmMin"></label>
+      <label class="grow"><span class="f">Uhrzeit</span><input type="time" value="${esc(NM.time)}" data-f="nmTime"></label></div>
+    <div class="sheet-acts col"><button class="btn" data-a="nmSave">Speichern</button>${NM.orig != null ? '<button class="link" data-a="nmDel" style="color:#b33a2f">Löschen</button>' : ''}<button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+function ncHTML() {
+  return `<h3>Anspannung ${NC.orig != null ? 'ändern' : 'nachtragen'}</h3><p class="tiny">${fmtDate(NT)} · 1 = völlig ruhig, 10 = kurz vorm Explodieren</p>
+    ${scaleChips('ncLvl', NC.level)}
+    <label class="f" for="nct">Uhrzeit</label><input type="time" id="nct" value="${esc(NC.time)}" data-f="ncTime">
+    <div class="sheet-acts col"><button class="btn" data-a="ncSave" ${NC.level ? '' : 'disabled'}>Speichern</button>${NC.orig != null ? '<button class="link" data-a="ncDel" style="color:#b33a2f">Löschen</button>' : ''}<button class="link" data-a="sheetClose">Abbrechen</button></div>`;
+}
+const sortTs = (arr) => arr.sort((p, q) => p.ts - q.ts);
+
 let PLANDRAFT = '', PLANPARSED = null;
 function planNewHTML() {
   return `<h3>Eigenen Plan hinzufügen</h3>
@@ -1935,6 +2084,7 @@ const XTYPES = {
   kg: { label: 'Mit Gewicht', kind: 'acc', unit: 'kg', inc: 2.5 },
   bw: { label: 'Körpergewicht', kind: 'core', unit: '', inc: 0, bw: true },
   sec: { label: 'Auf Zeit', kind: 'carry', unit: '', inc: 0, bw: true, repUnit: 'Sek.' },
+  min: { label: 'Cardio (Minuten)', kind: 'cardio', unit: '', inc: 0, bw: true, repUnit: 'Min.' },
 };
 // own exercises live in S.customEx and are registered into EX (names stored escaped there, EX names are HTML)
 function regCustom(map) {
@@ -1995,7 +2145,7 @@ function removeExtra(id) {
 // Lanes on one shared time axis: day = hours, month = days, year = weeks. The list below drills down.
 let ZT = null, ztIx = null; // ZT = { mode: 'tag' | 'monat' | 'jahr', d: anchor day }
 const ZT_MODES = [['tag', 'Tag'], ['monat', 'Monat'], ['jahr', 'Jahr']];
-const ZT_LANES = [['ans', 'Anspannung', 58], ['train', 'Training', 22], ['med', 'Meditation', 22], ['dank', 'Dankes-Übungen', 22], ['inne', 'Innegehalten', 22]];
+const ZT_LANES = [['ans', 'Anspannung', 58], ['train', 'Training', 22], ['med', 'Meditation', 22], ['dank', 'Dankes-Übungen', 22]];
 const ZT_H = ZT_LANES.reduce((a, l) => a + 16 + l[2] + 8, 0) + 18;
 const dOf = (ts) => dkey(new Date(ts));
 const avgOf = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
@@ -2009,23 +2159,21 @@ const minFmt = (m) => (m >= 120 ? `${num(Math.round(m / 6) / 10)} Std.` : `${m} 
 // one pass over everything: per day what happened
 function ztIndex() {
   const m = new Map();
-  const g = (d) => { let o = m.get(d); if (!o) m.set(d, (o = { lv: [], wos: 0, medMin: 0, dank: false, calm: 0, mom: 0 })); return o; };
+  const g = (d) => { let o = m.get(d); if (!o) m.set(d, (o = { lv: [], wos: 0, medMin: 0, dank: false })); return o; };
   S.checks.forEach((c) => g(dOf(c.ts)).lv.push(c.level));
   S.workouts.forEach((w) => { const o = g(w.date); o.wos++; [w.before, w.after].forEach((v) => { if (v) o.lv.push(v); }); });
   S.meditations.forEach((x) => { g(x.date).medMin += x.min; });
   Object.entries(S.journal).forEach(([d, j]) => { if (jFilled(j)) g(d).dank = true; });
-  S.calm.forEach((c) => { g(dOf(c.ts)).calm++; });
-  S.triggers.forEach((t) => { g(dOf(t.ts)).mom++; });
   return m;
 }
-const ztEmpty = (o) => !o || !(o.lv.length || o.wos || o.medMin || o.dank || o.calm || o.mom);
+const ztEmpty = (o) => !o || !(o.lv.length || o.wos || o.medMin || o.dank);
 function ztRange(from, to) {
-  const r = { lv: [], wos: 0, medMin: 0, dank: 0, calm: 0, mom: 0, days: [] };
+  const r = { lv: [], wos: 0, medMin: 0, dank: 0, days: [] };
   for (const [d, o] of ztIx) {
     if (d < from || d > to || ztEmpty(o)) continue;
-    r.lv.push(...o.lv); r.wos += o.wos; r.medMin += o.medMin; r.dank += o.dank ? 1 : 0; r.calm += o.calm; r.mom += o.mom; r.days.push(d);
+    r.lv.push(...o.lv); r.wos += o.wos; r.medMin += o.medMin; r.dank += o.dank ? 1 : 0; r.days.push(d);
   }
-  r.avg = avgOf(r.lv); r.inne = r.calm + r.mom; r.days.sort();
+  r.avg = avgOf(r.lv); r.days.sort();
   return r;
 }
 function ztPeriod() {
@@ -2053,7 +2201,7 @@ function ztEvents(d) {
   S.workouts.filter((w) => w.date === d).forEach((w) => {
     const [w0, w1] = woSpan(w), st = at(w0, 18), en = Number.isFinite(w1) && w1 > st ? w1 : st + 45 * 6e4;
     const sets = Object.values(w.sets || {}).reduce((a, l) => a + (l || []).filter((x) => x.done).length, 0);
-    ev.push({ ts: st, end: en, k: 'train', t: `Training · ${woLabel(w)}`, s: `${Math.round((en - st) / 6e4)} Min. · ${sets} ${sets === 1 ? 'Satz' : 'Sätze'}`, w: woKey(w) });
+    ev.push({ ts: st, end: en, k: 'train', t: `Training · ${woLabel(w)}`, s: `${Math.round((en - st) / 6e4)} Min. · ${w.quick ? 'nachgetragen' : `${sets} ${sets === 1 ? 'Satz' : 'Sätze'}`}`, w: woKey(w) });
     if (w.before) ev.push({ ts: st, o: -1, k: 'ans', v: w.before, t: `Anspannung ${w.before}`, s: 'vor dem Training' });
     if (w.after) ev.push({ ts: en, k: 'ans', v: w.after, t: `Anspannung ${w.after}`, s: 'nach dem Training' });
   });
@@ -2067,8 +2215,6 @@ function ztEvents(d) {
     const mo = jMoments(j), first = mo.length ? cut(mo[0].p || mo[0].m) : '';
     ev.push({ ts: same ? j.updated : null, k: 'dank', t: mo.length > 1 ? `Dankes-Übung · ${mo.length} Momente` : 'Dankes-Übung', s: first ? `„${esc(first)}“` : 'Eintrag im Tagebuch', d });
   }
-  S.calm.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'inne', t: 'Atempause', s: 'Kurz innegehalten und geatmet' }); });
-  S.triggers.forEach((x) => { if (dOf(x.ts) === d) ev.push({ ts: x.ts, k: 'inne', t: 'Moment festgehalten', s: cut(x.situation) ? esc(cut(x.situation)) : 'Hingeschaut statt reagiert' }); });
   return ev.sort((a, b) => (a.ts == null) - (b.ts == null) || a.ts - b.ts || (a.o || 0) - (b.o || 0));
 }
 
@@ -2090,7 +2236,8 @@ function vZeit() {
   <article class="card zt-card"><div class="chart zt" id="ztChart" style="height:${ZT_H}px"></div>
     <p class="tiny" style="margin:4px 0 0">${ZT.mode === 'tag' ? 'Uhrzeit von 0 bis 24 Uhr' : ZT.mode === 'monat' ? 'Ein Streifen pro Tag · antippen für den Tag' : 'Ein Streifen pro Woche · antippen für den Monat'}</p>
     ${isNow ? '' : `<button class="link" data-a="ztToday">Zurück zu heute</button>`}</article>
-  ${ZT.mode === 'tag' ? ztDayList(ZT.d) : ZT.mode === 'monat' ? ztMonthList(p) : ztYearList(p)}`;
+  ${ZT.mode === 'tag' ? ztDayList(ZT.d) : ZT.mode === 'monat' ? ztMonthList(p) : ztYearList(p)}
+  ${ZT.mode === 'tag' && inNT(ZT.d) ? `<button class="btn ghost block mt" data-a="ntGo" data-i="${ZT.d}">Diesen Tag nachtragen oder korrigieren</button>` : ''}`;
 }
 
 function ztStats(r, extra) {
@@ -2098,10 +2245,10 @@ function ztStats(r, extra) {
     <div class="stat"><b>${r.wos}</b><span>${r.wos === 1 ? 'Training' : 'Trainings'}</span></div>
     <div class="stat"><b>${minFmt(r.medMin)}</b><span>Meditation</span></div>
     <div class="stat"><b>${r.dank}</b><span>${r.dank === 1 ? 'Tag' : 'Tage'} mit Dankes-Übung</span></div>
-    <div class="stat"><b>${r.avg == null ? '–' : num(Math.round(r.avg * 10) / 10)}</b><span>Ø Anspannung · ${r.inne}× innegehalten</span></div>
+    <div class="stat"><b>${r.avg == null ? '–' : num(Math.round(r.avg * 10) / 10)}</b><span>Ø Anspannung</span></div>
   </div>${extra || ''}`;
 }
-const ZT_ICON = { ans: 'Anspannung', train: 'Training', med: 'Meditation', dank: 'Dankes-Übung', inne: 'Innegehalten' };
+const ZT_ICON = { ans: 'Anspannung', train: 'Training', med: 'Meditation', dank: 'Dankes-Übung' };
 function ztDayList(d) {
   const ev = ztEvents(d);
   if (!ev.length) return `<p class="empty">${d === today() ? 'Heute ist noch nichts eingetragen.' : 'An diesem Tag ist nichts eingetragen.'}</p>`;
@@ -2119,7 +2266,6 @@ function ztBadges(o) {
   if (o.wos) b.push(`<span class="zt-b k-train">Training</span>`);
   if (o.medMin) b.push(`<span class="zt-b k-med">${o.medMin} Min.</span>`);
   if (o.dank) b.push(`<span class="zt-b k-dank">Dank</span>`);
-  if (o.calm + o.mom) b.push(`<span class="zt-b k-inne">${o.calm + o.mom}× innegehalten</span>`);
   return b.join('');
 }
 function ztMonthList(p) {
@@ -2138,7 +2284,6 @@ function ztYearList(p) {
     let trend = '';
     if (mr.avg != null && pr.avg != null) { const dlt = Math.round((mr.avg - pr.avg) * 10) / 10; trend = dlt < 0 ? ` <span class="zt-good">↓ ${num(-dlt)}</span>` : dlt > 0 ? ` ↑ ${num(dlt)}` : ' ='; }
     const bits = [`${mr.wos} ${mr.wos === 1 ? 'Training' : 'Trainings'}`, `${minFmt(mr.medMin)} Meditation`, `${mr.dank}× Dank`];
-    if (mr.inne) bits.push(`${mr.inne}× innegehalten`);
     months.push(`<li><button class="li li-btn" data-a="ztGo" data-v="monat" data-i="${f}"><div class="grow"><b>${MON[m]}</b><div class="tiny">${bits.join(' · ')}</div><div class="tiny">Ø Anspannung ${mr.avg == null ? '–' : num(Math.round(mr.avg * 10) / 10)}${trend}</div></div><span class="chev">›</span></button></li>`);
   }
   return `<h2>Überblick</h2>${ztStats(r)}
@@ -2161,7 +2306,7 @@ function ztChart() {
     const r = ztRange(p.from, p.to);
     const sum = {
       ans: r.avg == null ? '' : `Ø ${num(Math.round(r.avg * 10) / 10)}`, train: r.wos ? `${r.wos}×` : '', med: r.medMin ? minFmt(r.medMin) : '',
-      dank: mode === 'tag' ? (r.dank ? '✓' : '') : r.dank ? `${r.dank} ${r.dank === 1 ? 'Tag' : 'Tage'}` : '', inne: r.inne ? `${r.inne}×` : '',
+      dank: mode === 'tag' ? (r.dank ? '✓' : '') : r.dank ? `${r.dank} ${r.dank === 1 ? 'Tag' : 'Tage'}` : '',
     };
     ZT_LANES.forEach(([k]) => {
       const l = L[k];
@@ -2188,8 +2333,6 @@ function ztChart() {
         } else if (e.k === 'dank') {
           const x = e.ts == null ? pl + iw - 9 : X(e.ts);
           marks += `<circle class="zt-f k-dank${e.ts == null ? ' later' : ''}" cx="${f1(x)}" cy="${l.top + l.h / 2}" r="6" data-a="ztJ" data-i="${e.d}"/>`;
-        } else if (e.k === 'inne') {
-          marks += `<circle class="zt-f k-inne" cx="${f1(X(e.ts))}" cy="${l.top + l.h / 2}" r="5"/>`;
         }
       });
       if (p.from === t) grid += vline(X(Date.now()), 'zt-now');
@@ -2199,9 +2342,9 @@ function ztChart() {
       if (mode === 'monat') for (let d = p.from; d <= p.to; d = addDays(d, 1)) cols.push({ from: d, to: d, go: 'tag', at: d });
       else for (let w = monday(p.from); w <= p.to; w = addDays(w, 7)) { const th = addDays(w, 3); cols.push({ from: w, to: addDays(w, 6), go: 'monat', at: th < p.from ? p.from : th > p.to ? mStart(p.to) : mStart(th) }); }
       const n = cols.length, cw = iw / n, cx = (i) => pl + (i + 0.5) * cw;
-      cols.forEach((c) => { c.r = mode === 'monat' ? ztIx.get(c.from) : ztRange(c.from, c.to); if (c.r && mode === 'monat') { c.r = Object.assign({}, c.r, { avg: avgOf(c.r.lv), dank: c.r.dank ? 1 : 0, inne: c.r.calm + c.r.mom }); } });
+      cols.forEach((c) => { c.r = mode === 'monat' ? ztIx.get(c.from) : ztRange(c.from, c.to); if (c.r && mode === 'monat') { c.r = Object.assign({}, c.r, { avg: avgOf(c.r.lv), dank: c.r.dank ? 1 : 0 }); } });
       const mx = (k, min) => Math.max(min, ...cols.map((c) => (c.r ? c.r[k] : 0)));
-      const sMed = mx('medMin', mode === 'monat' ? 20 : 60), sInne = mx('inne', 3), sTr = mode === 'monat' ? 1 : mx('wos', 3);
+      const sMed = mx('medMin', mode === 'monat' ? 20 : 60), sTr = mode === 'monat' ? 1 : mx('wos', 3);
       const bar = (k, i, frac) => { if (!frac) return ''; const l = L[k], h = Math.max(3, Math.min(1, frac) * (l.h - 4)); return `<rect class="zt-f k-${k}" x="${f1(pl + i * cw + Math.min(1, cw * 0.15))}" y="${f1(l.bot - 2 - h)}" width="${f1(Math.max(1.5, cw - 2 * Math.min(1, cw * 0.15)))}" height="${f1(h)}" rx="${cw > 6 ? 2 : 0.5}"/>`; };
       const pts = [];
       cols.forEach((c, i) => {
@@ -2209,7 +2352,7 @@ function ztChart() {
         if (c.from <= t) taps += `<rect class="zt-tap" x="${f1(pl + i * cw)}" y="0" width="${f1(cw)}" height="${bottom}" data-a="ztGo" data-v="${c.go}" data-i="${c.at > t ? t : c.at}"><title>${mode === 'monat' ? fmtDate(c.from) : 'Woche ab ' + fmtShort(c.from)}</title></rect>`;
         const o = c.r; if (!o) return;
         if (o.avg != null) pts.push([cx(i), yv(o.avg)]);
-        marks += bar('train', i, o.wos / sTr) + bar('med', i, o.medMin / sMed) + bar('inne', i, o.inne / sInne);
+        marks += bar('train', i, o.wos / sTr) + bar('med', i, o.medMin / sMed);
         if (mode === 'monat') { if (o.dank) marks += `<circle class="zt-f k-dank" cx="${f1(cx(i))}" cy="${L.dank.top + L.dank.h / 2}" r="${f1(Math.max(1.5, Math.min(5, cw / 2 - 1)))}"/>`; }
         else marks += bar('dank', i, o.dank / 7);
       });
@@ -2235,13 +2378,13 @@ function ztChart() {
 function vMehr() {
   const items = [
     ['zeit', 'Zeitstrahl', 'Tag, Monat, Jahr: wann was war'],
-    ['plaene', 'Trainingspläne', esc(curPlan().name)],
+    ['plaene', 'Trainingspläne', `${esc(curPlan().name)} · bearbeiten`],
     ['bilder', 'Motivationsbilder', imgs().length ? `${imgs().length} ${imgs().length === 1 ? 'Bild' : 'Bilder'} · stehen auf „Heute“ oben` : 'Eigene Bilder hochladen'],
     ['rueckblick', 'Wochenrückblick', 'Sonntags, 3 Fragen'],
     ['lesen', 'Tagebuch nachlesen', `${Object.values(S.journal).filter(jShown).length} Einträge zum Durchblättern`],
     ['schatz', 'Schatzkiste', `${gems().length} gute Momente mit Menschen`],
     ['verlauf', 'Verlauf', 'Anspannung, Kraft, Wochen'],
-    ['moment', 'Moment festhalten', 'Nach Wut oder Beinahe-Ausbruch'],
+    ['nachtragen', 'Nachtragen & korrigieren', 'Training, Meditation, Anspannung, Tagebuch der letzten 7 Tage'],
     ['plan', 'Plan & Werkzeuge', 'Phasen, Satz-Ritual, Notfallplan'],
     ['einstellungen', 'Erinnerungen & Einstellungen', 'Uhrzeiten, Trainingstage, Backup, App-Sperre'],
   ];
@@ -2375,13 +2518,12 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 19</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 20</p>`;
 }
 
 // ---------- views registry ----------
-const VIEWS = { heute: vHeute, training: vTraining, ruhe: vRuhe, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, moment: vMoment, zeit: vZeit, bilder: vBilder, plaene: vPlaene, lesen: vLesen };
+const VIEWS = { heute: vHeute, training: vTraining, tagebuch: vTagebuch, mehr: vMehr, meditation: vMeditation, rueckblick: vRueckblick, schatz: vSchatz, verlauf: vVerlauf, einstellungen: vEinstellungen, plan: vPlan, zeit: vZeit, bilder: vBilder, plaene: vPlaene, lesen: vLesen, planedit: vPlanEdit, nachtragen: vNachtragen };
 const AFTER = {
-  ruhe: () => { if (ruheStage === 'breath') { if (!AFTER.ruhe.logged) { const l = S.calm[S.calm.length - 1]; if (!l || Date.now() - l.ts > 120e3) { S.calm.push({ ts: Date.now(), logged: false }); save(); } AFTER.ruhe.logged = true; } startBreath(); } },
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); if (AUD) audUI(); },
   heute: () => fillMedia(),
@@ -2399,7 +2541,7 @@ const AFTER = {
     }).catch(() => { el.textContent = 'unbekannt'; });
   },
 };
-window.addEventListener('hashchange', () => { if (route !== 'ruhe') { ruheStage = 'breath'; AFTER.ruhe.logged = false; } if (route !== 'training') lastSummary = null; if (route !== 'meditation') medDoneInfo = null; });
+window.addEventListener('hashchange', () => { if (route !== 'training') lastSummary = null; if (route !== 'meditation') medDoneInfo = null; });
 
 // ---------- actions ----------
 let armed = null, armedAt = 0;
@@ -2413,12 +2555,28 @@ function arm(el, label, fn) {
 }
 const ACT = {
   welcomed: () => { S.welcomed = true; save(); render(); },
-  calmSkip: (d) => { const c = S.calm.find((x) => x.ts === Number(d.ts)); if (c) c.logged = true; save(); render(); },
   check: (d) => { S.checks.push({ ts: Date.now(), level: Number(d.v) }); save(); buzz(30); toast(`Notiert: ${d.v}`); render(); },
   pre: (d) => { preBefore = Number(d.v); render(); },
   swapDay: (d) => { dayOverride = d.day; render(); },
-  startWo: (d) => { startWorkout(d.day, preBefore); preBefore = null; dayOverride = null; S.welcomed = true; render(); window.scrollTo(0, 0); },
-  abortWo: (d, el) => arm(el, 'Wirklich abbrechen?', () => { S.active = null; REST = null; tickRest(); save(); render(); }),
+  startWo: (d) => {
+    if (S.active) return;
+    startWorkout(d.day, preBefore, { groups: FREE.groups, drop: FREE.drop, date: PAST ? PAST.d : null });
+    preBefore = null; dayOverride = null; FREE = { groups: [], drop: [] }; S.welcomed = true; render(); window.scrollTo(0, 0);
+  },
+  freeGroup: (d) => {
+    if (!GROUPS[d.v]) return;
+    const i = FREE.groups.indexOf(d.v);
+    if (i >= 0) FREE.groups.splice(i, 1); else { FREE.groups.push(d.v); if (FREE.groups.length > 2) FREE.groups.shift(); }
+    FREE.drop = []; render();
+  },
+  freeOff: () => { FREE = { groups: [], drop: [] }; render(); },
+  freeDrop: (d) => { if (!FREE.drop.includes(d.i)) FREE.drop.push(d.i); render(); },
+  warmEdit: () => sheet(warmupHTML()),
+  warmDev: (d) => { if (!EX[d.v] || EX[d.v].kind !== 'cardio') return; S.settings.warmup = { id: d.v, min: (S.settings.warmup || {}).min || 10 }; S.settings.changedAt = Date.now(); save(); sheet(warmupHTML()); render(); },
+  warmMin: (d) => { const n = Number(d.v); S.settings.warmup = { id: (S.settings.warmup || {}).id || 'treadmill', min: n }; S.settings.changedAt = Date.now(); save(); sheet(warmupHTML()); render(); },
+  warmOff: () => { S.settings.warmup = null; S.settings.changedAt = Date.now(); save(); closeSheet(); render(); },
+  pastOff: () => { PAST = null; FREE = { groups: [], drop: [] }; go('nachtragen'); },
+  abortWo: (d, el) => arm(el, 'Wirklich abbrechen?', () => { const wasPast = S.active && S.active.past; S.active = null; REST = null; tickRest(); save(); if (wasPast) { PAST = null; go('nachtragen'); } else render(); }),
   adj: (d) => {
     const A = S.active, id = A.exIds[A.idx], ex = EX[id], s = A.sets[id][Number(d.i)];
     if (d.k === 'kg') s.kg = Math.max(0, Math.round(((Number(s.kg) || 0) + Number(d.d) * (ex.inc || 1)) * 100) / 100);
@@ -2431,7 +2589,8 @@ const ACT = {
     // carry the weight forward to later sets that are still empty
     if (s.done && s.kg != null) arr.slice(Number(d.i) + 1).forEach((x) => { if (x.kg == null) x.kg = s.kg; });
     save(); render();
-    if (s.done) { buzz(40); startRest(tgOf(A, id).rest || EX[id].rest); }
+    const rs = EX[id].kind === 'cardio' ? 0 : tgOf(A, id).rest || EX[id].rest;
+    if (s.done) { buzz(40); if (rs > 0 && !A.past) startRest(rs); }
   },
   addSet: () => { const A = S.active, id = A.exIds[A.idx], arr = A.sets[id], l = arr[arr.length - 1]; arr.push({ kg: l ? l.kg : null, reps: l ? l.reps : 8, done: false }); woAct(); save(); render(); },
   woPrev: () => { S.active.idx = Math.max(0, S.active.idx - 1); save(); render(); window.scrollTo(0, 0); },
@@ -2520,6 +2679,68 @@ const ACT = {
   },
   planGo: (d) => { closeSheet(); go(d.v === 'einstellungen' ? 'einstellungen' : 'training'); },
   planDl: (d) => { const p = allPlans()[d.i]; if (!p) return; downloadText(`Trainingsplan-${normName(p.name).slice(0, 30) || 'plan'}.txt`, planToText(p)); toast('Gespeichert im Ordner „Downloads“'); },
+  planEdit: (d) => {
+    const p = allPlans()[d.i]; if (!p) return;
+    if (p.custom) { PE = p.id; go('planedit'); return; }
+    sheet(`<h3>${esc(p.name)} bearbeiten</h3><p class="small">Du bearbeitest eine eigene Kopie. Das Original bleibt in der Liste.${p.id === S.settings.plan ? ' Deine Kopie wird gleich dein aktueller Plan.' : ''}${p.legacy ? ' Die automatischen Phasen fallen in der Kopie weg, die Zahlen der aktuellen Phase bleiben.' : ''}</p>
+      <div class="sheet-acts col"><button class="btn" data-a="planCopy" data-i="${esc(p.id)}">Kopie bearbeiten</button><button class="link" data-a="sheetClose">Abbrechen</button></div>`);
+  },
+  planCopy: (d) => { const p = allPlans()[d.i]; if (!p) return; closeSheet(); PE = copyPlan(p); go('planedit'); },
+  peUp: (d) => { const day = peDayOf(d.i), j = Number(d.j); if (!day || j < 1) return; [day.ex[j - 1], day.ex[j]] = [day.ex[j], day.ex[j - 1]]; save(); render(); },
+  peExDel: (d) => {
+    const day = peDayOf(d.i), j = Number(d.j); if (!day || !day.ex[j]) return;
+    if (day.ex.length === 1) { toast('Ein Trainingstag braucht mindestens eine Übung'); return; }
+    day.ex.splice(j, 1); save(); render();
+  },
+  peDayDel: (d, el) => arm(el, 'Nochmal tippen', () => { const p = S.customPlans[PE]; if (!p || p.days.length < 2) return; p.days.splice(Number(d.i), 1); save(); render(); }),
+  peDayAdd: () => {
+    const p = S.customPlans[PE]; if (!p || p.days.length >= 8) return;
+    let n = p.days.length + 1; while (p.days.some((x) => x.name === `Tag ${n}`)) n++;
+    p.days.push({ name: `Tag ${n}`, ex: [] }); render();
+    sheet(pePickHTML(p.days.length - 1));
+  },
+  peAdd: (d) => sheet(pePickHTML(d.i)),
+  peAddGo: (d) => {
+    const p = S.customPlans[PE], day = peDayOf(d.i); if (!p || !day || !EX[d.v] || day.ex.length >= 15 || day.ex.some((e) => e.id === d.v)) return;
+    const t = cleanTg(Object.assign({ id: d.v, rest: 0 }, target(d.v, planPhase(p))));
+    if (EX[d.v].kind === 'cardio') day.ex.unshift(t); else day.ex.push(t); // cardio is usually the warm-up
+    closeSheet(); save(); render();
+  },
+  ntGo: (d) => { if (!inNT(d.i)) return; NT = d.i; go('nachtragen'); },
+  ntDay: (d) => { if (!inNT(d.v)) return; NT = d.v; render(); },
+  ntQuick: () => { NQ = { time: '18:00', min: 60, groups: [], note: '' }; sheet(nqHTML()); },
+  nqGroup: (d) => { const i = NQ.groups.indexOf(d.v); if (i >= 0) NQ.groups.splice(i, 1); else NQ.groups.push(d.v); sheet(nqHTML()); },
+  nqSave: () => {
+    const from = freeTs(S.workouts.map((w) => ({ ts: w.startedAt })), tsAt(NT, NQ.time)), min = Math.min(300, Math.max(5, Math.round(Number(NQ.min) || 60)));
+    const w = { id: uid(), plan: 'frei', date: NT, day: (NQ.groups.length ? groupsLabel(NQ.groups) : 'Training').slice(0, 40), week: weekNo(NT), phase: planPhase(curPlan()), sets: {}, groups: NQ.groups.slice(), quick: true,
+      before: null, after: null, note: NQ.note.trim(), startedAt: from, endedAt: from + min * 6e4, gymFrom: from, gymTo: from + min * 6e4, gymSrc: 'manuell' };
+    S.workouts.push(w); S.workouts.sort((p, q) => p.startedAt - q.startedAt); NQ = null;
+    save(); closeSheet(); toast('Training nachgetragen'); render();
+  },
+  ntFull: () => { if (S.active) return; PAST = { d: NT }; FREE = { groups: [], drop: [] }; lastSummary = null; go('training'); },
+  ntMed: () => { NM = { orig: null, mode: S.settings.medMode, min: S.settings.medMin, time: '07:00' }; sheet(nmHTML()); },
+  ntMedEdit: (d) => { const m = S.meditations.find((x) => x.ts === Number(d.i) && x.date === NT); if (!m) return; NM = { orig: m.ts, mode: m.mode, min: m.min, time: fmtTime(m.ts), title: m.title, theme: m.theme }; sheet(nmHTML()); },
+  nmMode: (d) => { if (!MODES[d.v] && d.v !== 'audio') return; NM.mode = d.v; sheet(nmHTML()); },
+  nmSave: () => {
+    const min = Math.round(Number(NM.min)); if (!(min >= 1 && min <= 180)) { toast('Minuten von 1 bis 180'); return; }
+    if (NM.orig != null) S.meditations = S.meditations.filter((x) => !(x.ts === NM.orig && x.date === NT));
+    const ts = freeTs(S.meditations, tsAt(NT, NM.time));
+    S.meditations.push({ date: NT, min, mode: NM.mode, ts, manual: true, title: NM.mode === 'audio' ? (NM.title || 'Eigenes Audio') : '', theme: NM.theme || '' });
+    sortTs(S.meditations); NM = null; save(); closeSheet(); toast('Gespeichert'); render();
+  },
+  nmDel: (d, el) => arm(el, 'Nochmal tippen: löschen?', () => { S.meditations = S.meditations.filter((x) => !(x.ts === NM.orig && x.date === NT)); NM = null; save(); closeSheet(); render(); }),
+  ntChk: () => { NC = { orig: null, level: null, time: NT === today() ? fmtTime(Date.now()) : '13:00' }; sheet(ncHTML()); },
+  ntChkEdit: (d) => { const x = S.checks.find((y) => y.ts === Number(d.i)); if (!x) return; NC = { orig: x.ts, level: x.level, time: fmtTime(x.ts), src: x.src }; sheet(ncHTML()); },
+  ncLvl: (d) => { NC.level = Number(d.v); sheet(ncHTML()); },
+  ncSave: () => {
+    if (!NC.level) return;
+    if (NC.orig != null) S.checks = S.checks.filter((x) => x.ts !== NC.orig);
+    const ts = freeTs(S.checks, tsAt(NT, NC.time));
+    S.checks.push(Object.assign({ ts, level: NC.level, manual: true }, NC.src ? { src: NC.src } : {}));
+    sortTs(S.checks); NC = null; save(); closeSheet(); toast('Gespeichert'); render();
+  },
+  ncDel: (d, el) => arm(el, 'Nochmal tippen: löschen?', () => { S.checks = S.checks.filter((x) => x.ts !== NC.orig); NC = null; save(); closeSheet(); render(); }),
+  ntJ: () => { jPending = NT; go('tagebuch'); },
   planDel: (d, el) => arm(el, 'Nochmal tippen', () => {
     if (!S.customPlans[d.i]) return;
     if (S.active && S.active.plan === d.i) { toast('Erst das laufende Training abschließen'); return; }
@@ -2548,9 +2769,12 @@ const ACT = {
     A.exIds.forEach((id) => { sets[id] = A.sets[id]; });
     const w = { id: A.id, plan: A.plan || 'start', date: A.date, day: A.day, week: A.week, phase: A.phase, sets, before: A.before ?? null, after: A.after ?? null, note: A.note || '', startedAt: A.startedAt, endedAt: Date.now() };
     const g = gymSpan(A, w.endedAt); w.gymFrom = g.from; w.gymTo = g.to; w.gymSrc = g.src;
-    S.workouts.push(w); S.active = null; save();
+    if (A.groups && A.groups.length) w.groups = A.groups.slice();
+    if (A.past) { w.startedAt = w.gymFrom = tsAt(A.date, A.pastTime || '18:00'); w.endedAt = w.gymTo = w.startedAt + Math.max(5, Number(A.pastMin) || 60) * 6e4; w.gymSrc = 'manuell'; }
+    S.workouts.push(w); S.workouts.sort((p, q) => p.startedAt - q.startedAt); S.active = null; save();
     const ups = A.exIds.filter((id) => !EX[id].bw && A.sets[id].length && A.sets[id].every((s) => s.done && Number(s.reps) >= tgOf(A, id).hi)).map((id) => EX[id].name);
     lastSummary = `${woLabel(w)} · ${woMin(w)} Min. im Gym · Anspannung ${w.before ?? '–'} → ${w.after ?? '–'}${ups.length ? `<br>Nächstes Mal mehr Gewicht: ${ups.join(', ')}` : ''}`;
+    if (A.past) { PAST = null; lastSummary = null; toast('Training nachgetragen'); go('nachtragen'); return; }
     render(); window.scrollTo(0, 0);
   },
   restAdd: () => { if (REST) { REST.end += 30000; REST.rang = false; tickRest(); } },
@@ -2577,15 +2801,6 @@ const ACT = {
   },
   medStop: (d, el) => arm(el, 'Wirklich beenden?', () => finishMed(false)),
   medAfter: (d) => { S.checks.push({ ts: Date.now(), level: Number(d.v), src: 'med' }); save(); medDoneInfo = null; toast('Notiert'); render(); },
-  ruheAgain: () => { ruheStage = 'breath'; render(); },
-  trBody: (d) => { const i = TR.body.indexOf(d.v); if (i >= 0) TR.body.splice(i, 1); else TR.body.push(d.v); render(); },
-  trInt: (d) => { TR.intensity = Number(d.v); render(); },
-  trSave: () => {
-    if (!TR) return;
-    S.triggers.push(Object.assign({ ts: Date.now() }, TR));
-    const c = openCalm(); if (c) c.logged = true;
-    TR = null; save(); toast('Festgehalten'); go('heute');
-  },
   jDate: (d) => { jDate = Number(d.v) === 0 ? today() : addDays(today(), -1); jStep = 0; render(); },
   jShort: () => { jShort = !jShort; jStep = 0; render(); },
   jPrev: () => { jStep = Math.max(0, jStep - 1); render(); window.scrollTo(0, 0); },
@@ -2687,7 +2902,7 @@ const ACT = {
       S = normalize(prev); save(); await dropUndo(); closeSheet(); toast('Import rückgängig gemacht'); render();
     } catch (e) { toast('Rückgängig fehlgeschlagen'); }
   },
-  sheetClose: () => { afterBackup = null; closeSheet(); },
+  sheetClose: () => { afterBackup = null; closeSheet(); if (route === 'nachtragen') render(); },
   reload: () => location.reload(),
   wipe: (d, el) => arm(el, 'Tippe nochmal: wirklich ALLES löschen?', wipeAll),
   // --- app lock ---
@@ -3082,9 +3297,40 @@ document.addEventListener('click', (e) => {
 const FIELD = {
   setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = toVal(v); woAct(); saveSoon(); },
   weSet: (v, d) => { const w = findWo(d.w); if (!w || !w.sets[d.x] || !w.sets[d.x][Number(d.i)]) return; w.sets[d.x][Number(d.i)][d.k] = toVal(v); w.edited = Date.now(); saveSoon(); },
+  weTime: (v, d) => {
+    const w = findWo(d.w); if (!w || !/^\d\d:\d\d$/.test(v)) return;
+    const [f, t] = woSpan(w), from = tsAt(w.date, v);
+    w.startedAt = w.gymFrom = from; w.endedAt = w.gymTo = from + (t - f); w.edited = Date.now();
+    S.workouts.sort((p, q) => p.startedAt - q.startedAt); saveSoon();
+  },
+  weMin: (v, d) => {
+    const w = findWo(d.w), n = Math.round(Number(v)); if (!w || !(n >= 1 && n <= 300)) return;
+    const [f] = woSpan(w); w.gymFrom = f; w.gymTo = w.endedAt = f + n * 6e4; if (!Number.isFinite(w.startedAt) || w.startedAt > f) w.startedAt = f; w.edited = Date.now(); saveSoon();
+  },
+  pastTime: (v) => { if (S.active && /^\d\d:\d\d$/.test(v)) { S.active.pastTime = v; saveSoon(); } },
+  pastMin: (v) => { const n = Math.round(Number(v)); if (S.active && n >= 5 && n <= 300) { S.active.pastMin = n; saveSoon(); } },
+  nqTime: (v) => { if (NQ) NQ.time = v; },
+  nqMin: (v) => { if (NQ) NQ.min = v; },
+  nqNote: (v) => { if (NQ) NQ.note = v; },
+  nmMin: (v) => { if (NM) NM.min = v; },
+  nmTime: (v) => { if (NM) NM.time = v; },
+  ncTime: (v) => { if (NC) NC.time = v; },
+  peName: (v) => { const p = S.customPlans[PE]; if (p) { p.name = v.trim().slice(0, 60) || 'Eigener Plan'; saveSoon(); } },
+  peDay: (v, d) => {
+    const p = S.customPlans[PE], day = peDayOf(d.i), n = v.trim().slice(0, 40);
+    if (!p || !day || !n || p.days.some((x) => x !== day && x.name === n)) return;
+    if (S.active && S.active.plan === p.id && S.active.day === day.name) S.active.day = n;
+    day.name = n; saveSoon();
+  },
+  peEx: (v, d) => {
+    const day = peDayOf(d.i), e = day && day.ex[Number(d.j)], n = Math.round(Number(v));
+    if (!e || !Number.isFinite(n) || n < 1) return;
+    e[d.k] = n;
+    if (EX[e.id].kind === 'cardio' && d.k === 'lo') e.hi = n;
+    day.ex[Number(d.j)] = cleanTg(e); saveSoon();
+  },
   weNote: (v, d) => { const w = findWo(d.w); if (!w) return; w.note = v; w.edited = Date.now(); saveSoon(); },
   woNote: (v) => { S.active.note = v; saveSoon(); },
-  tr: (v, d) => { TR[d.k] = v; },
   j: (v, d) => { const j = jEntry(); j[d.k] = v; touch(j, d.k); saveSoon(); },
   jMore: (v, d) => { const j = jEntry(), i = Number(d.i); j.more = Array.isArray(j.more) ? j.more : []; if (!j.more[i]) return; j.more[i][d.k === 'm' ? 'm' : 'p'] = v; touch(j, 'more'); saveSoon(); },
   jAlt: (v, d) => { const j = jEntry(); j.alt = j.alt || ['', '', '']; j.alt[Number(d.i)] = v; touch(j, 'alt'); saveSoon(); },

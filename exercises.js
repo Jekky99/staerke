@@ -220,6 +220,39 @@
         { h: [18, 72], n: [26, 77], e: [26, 92], w: [40, 92], p: [56, 81], k: [76, 85], a: [94, 89], foot: [96, 93] },
       ],
     },
+
+    pushup: { name: 'Liegestütze', kind: 'core', unit: '', bw: true, inc: 0, rest: 75,
+      cues: ['Hände etwas breiter als die Schultern, Körper bildet eine Linie', 'Brust kontrolliert zum Boden, kräftig hochdrücken'], video: 'Liegestütze richtig Ausführung' },
+    fly: { name: 'Butterfly (Maschine)', kind: 'acc', unit: 'kg', inc: 2.5, rest: 75,
+      cues: ['Brust raus, Ellbogen leicht gebeugt', 'Arme im Bogen zusammenführen, langsam zurück'], video: 'Butterfly Maschine Ausführung' },
+    dips: { name: 'Dips', kind: 'core', unit: '', bw: true, inc: 0, rest: 90,
+      cues: ['Schultern weg von den Ohren, Oberkörper leicht nach vorn', 'Nur so tief, wie die Schulter es angenehm mitmacht'], video: 'Dips Barren Ausführung' },
+    dbrow: { name: 'Kurzhantelrudern (einarmig)', kind: 'acc', unit: 'kg', inc: 2, rest: 75,
+      cues: ['Knie und Hand auf der Bank, Rücken gerade', 'Hantel zur Hüfte ziehen, Ellbogen nah am Körper'], video: 'Kurzhantelrudern einarmig Ausführung' },
+    backext: { name: 'Rückenstrecker (Hyperextension)', kind: 'core', unit: '', bw: true, inc: 0, rest: 60,
+      cues: ['Hüfte an der Polsterkante, Rücken gerade', 'Langsam ab und bis zur geraden Linie hoch, nicht überstrecken'], video: 'Hyperextension Rückenstrecker Ausführung' },
+    hammer: { name: 'Hammercurls', kind: 'acc', unit: 'kg', inc: 1, rest: 60,
+      cues: ['Daumen zeigen nach oben', 'Ellbogen bleiben am Körper, langsam ablassen'], video: 'Hammercurls Ausführung' },
+    ohtri: { name: 'Trizeps über Kopf (Kurzhantel)', kind: 'acc', unit: 'kg', inc: 1, rest: 60,
+      cues: ['Hantel mit beiden Händen hinter dem Kopf', 'Ellbogen zeigen nach oben, nur die Unterarme bewegen sich'], video: 'Trizeps Überkopf Kurzhantel Ausführung' },
+    legext: { name: 'Beinstrecker (Maschine)', kind: 'acc', unit: 'kg', inc: 2.5, rest: 60,
+      cues: ['Knie auf Höhe der Drehachse', 'Oben kurz halten, langsam ablassen'], video: 'Beinstrecker Maschine Ausführung' },
+    revfly: { name: 'Reverse Butterfly', kind: 'acc', unit: 'kg', inc: 2.5, rest: 60,
+      cues: ['Brust ans Polster, Arme leicht gebeugt', 'Arme nach hinten-außen führen, Schulterblätter zusammen'], video: 'Reverse Butterfly Maschine Ausführung' },
+    crunch: { name: 'Crunches', kind: 'core', unit: '', bw: true, inc: 0, rest: 45,
+      cues: ['Lendenwirbel bleiben am Boden', 'Oberkörper einrollen, ausatmen, langsam zurück'], video: 'Crunches richtig Ausführung' },
+    legraise: { name: 'Beinheben (liegend)', kind: 'core', unit: '', bw: true, inc: 0, rest: 45,
+      cues: ['Hände unter dem Po, unterer Rücken bleibt am Boden', 'Beine langsam heben und senken, nicht ablegen'], video: 'Beinheben liegend Ausführung' },
+    treadmill: { name: 'Laufband', kind: 'cardio', unit: '', bw: true, inc: 0, rest: 0, repUnit: 'Min.',
+      cues: ['Locker starten, du solltest noch sprechen können', 'In den letzten Minuten Tempo oder Steigung leicht erhöhen'], video: 'Laufband Aufwärmen' },
+    bike: { name: 'Fahrrad-Ergometer', kind: 'cardio', unit: '', bw: true, inc: 0, rest: 0, repUnit: 'Min.',
+      cues: ['Sattel so hoch, dass das Knie unten leicht gebeugt bleibt', 'Gleichmäßig treten, locker atmen'], video: 'Ergometer Aufwärmen' },
+    crosstrainer: { name: 'Crosstrainer', kind: 'cardio', unit: '', bw: true, inc: 0, rest: 0, repUnit: 'Min.',
+      cues: ['Aufrecht stehen, Arme arbeiten mit', 'Gleichmäßiges Tempo, locker atmen'], video: 'Crosstrainer Aufwärmen' },
+    rower: { name: 'Rudergerät', kind: 'cardio', unit: '', bw: true, inc: 0, rest: 0, repUnit: 'Min.',
+      cues: ['Erst Beine, dann Oberkörper, dann Arme', 'Zurück in umgekehrter Reihenfolge'], video: 'Rudergerät Technik' },
+    stairs: { name: 'Stepper', kind: 'cardio', unit: '', bw: true, inc: 0, rest: 0, repUnit: 'Min.',
+      cues: ['Aufrecht bleiben, nicht auf die Griffe stützen', 'Ganzer Fuß auf der Stufe'], video: 'Stepper Aufwärmen' },
   };
 
   const ln = (a, b, w, cls = 'lb') => `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke-width="${w}"/>`;
@@ -271,6 +304,7 @@
   // Small thumbnail: end pose only.
   function thumbSVG(id) {
     const ex = EX[id];
+    if (!ex.poses && ex.kind === 'cardio') return '<svg class="fig-th" viewBox="0 0 100 100" aria-hidden="true"><path class="own" d="M14 52h18l8-16 14 30 8-14h24"/></svg>';
     if (!ex.poses) return '<svg class="fig-th" viewBox="0 0 100 100" aria-hidden="true"><path class="own" d="M28 50h44M22 36v28M14 42v16M78 36v28M86 42v16"/></svg>';
     return `<svg class="fig-th" viewBox="0 -22 100 120" aria-hidden="true">${FLOOR}${body(ex.poses[ex.thumb ?? 1])}</svg>`;
   }

@@ -560,3 +560,16 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .mus-row { display: grid; grid-template-columns: 40px minmax(0,1fr) auto; gap: 8px; align-items: center; margin: 8px 0; }
 .mus-go { width: 40px; height: 40px; border-radius: 50%; border: 1.5px solid var(--line); background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; padding: 0; }
 .mus-go svg { width: 18px; height: 18px; }
+
+/* v20: past entries, plan editor, Nachtragen */
+.past-tag { display: inline-block; margin: 0 0 10px; padding: 4px 10px; border-radius: 14px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 650; }
+.nt-days { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.nt-days .chip { flex: none; }
+.pe-day > .row { gap: 10px; align-items: center; margin-bottom: 6px; }
+.pe-row { padding: 10px 0; border-top: 1px solid var(--line); }
+.pe-nm { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.pe-b { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid var(--line); background: none; color: var(--ink); font-size: 16px; cursor: pointer; padding: 0; }
+.pe-num { display: flex; gap: 8px; }
+.pe-num label { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.pe-num input { text-align: center; }
+.pe-num small { color: var(--muted, #6b7280); font-size: 12px; text-align: center; }

@@ -34,7 +34,7 @@ const DEF = () => ({
     times: { med: '07:00', train: '17:30', check: '13:00', journal: '21:00', review: '18:00' },
     lastExport: null, plan: 'start', planStart: null,
   },
-  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null, customEx: {}, customPlans: {}, extra: null, audRun: null,
+  workouts: [], active: null, meditations: [], journal: {}, checks: [], calm: [], triggers: [], reviews: {}, ladder: 1, welcomed: false, deleted: [], medRun: null, customEx: {}, customPlans: {}, extra: null, audRun: null, musLog: [],
 });
 let S;
 const SCHEMA = 2;
@@ -71,6 +71,7 @@ function cleanActive(a) {
     tg: isObj(a.tg) ? Object.fromEntries(Object.entries(a.tg).filter(([id, t]) => exIds.includes(id) && isObj(t)).map(([id, t]) => [id, cleanTg(Object.assign({}, t, { id }))])) : {},
     sets, notes, idx: Math.min(exIds.length - 1, Math.max(0, Math.round(numOr(a.idx, 0)))),
     before: lvl(a.before), after: lvl(a.after), note: str(a.note), startedAt: numOr(a.startedAt, Date.now()), finishing: !!a.finishing,
+    act0: numOr(a.act0), act1: numOr(a.act1),
   });
 }
 function cleanJournal(j) {
@@ -124,6 +125,7 @@ function normalize(raw) {
       id: str(w.id), plan: str(w.plan).slice(0, 30) || 'start', day: str(w.day).trim().slice(0, 40) || 'A', week: Math.max(1, Math.round(numOr(w.week, 1))),
       phase: [1, 2, 3].includes(Number(w.phase)) ? Number(w.phase) : 1, sets: cleanSets(w.sets),
       before: lvl(w.before), after: lvl(w.after), note: str(w.note), startedAt, endedAt: numOr(w.endedAt, startedAt),
+      gymFrom: numOr(w.gymFrom), gymTo: numOr(w.gymTo), gymSrc: GYM_SRC[w.gymSrc] ? w.gymSrc : null,
     });
   });
   s.meditations = arr('meditations').filter((m) => isDay(m.date)).map((m) => Object.assign({}, m, {
@@ -145,6 +147,8 @@ function normalize(raw) {
   s.extra = isObj(xe) && isDay(xe.date) && Array.isArray(xe.ids) ? { date: xe.date, ids: [...new Set(xe.ids.filter((id) => typeof id === 'string' && EX[id]))] } : null;
   const ar = raw.audRun;
   s.audRun = isObj(ar) && numOr(ar.played) > 0 ? { name: str(ar.name).slice(0, 80), theme: str(ar.theme).slice(0, 20), played: Number(ar.played), date: isDay(ar.date) ? ar.date : today() } : null;
+  // when training music played: [[from, to], …] of the last days, for the time in the gym
+  s.musLog = (Array.isArray(raw.musLog) ? raw.musLog : []).filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] >= x[0] && Date.now() - x[1] < 4 * 864e5).slice(-60).map((x) => [x[0], x[1]]);
   const ld = numOr(raw.ladder, 1);
   s.ladder = ld >= 1 && ld <= 5 ? Math.round(ld) : 1;
   s.welcomed = !!raw.welcomed;
@@ -587,6 +591,159 @@ function vHeute() {
   ${g ? `<h2>Aus deiner Schatzkiste</h2>${gemHTML(g)}` : ''}`;
 }
 
+// ---------- GYM-ZEIT ----------
+// time in the gym: from the music (started up to 30 min before the first entry, stopped up to 15 min after the last one)
+// and from the entries (first to last tapped set); without either, from "Training starten" on
+const GYM_SRC = { musik: 'gemessen an Musik und Einträgen', eintraege: 'gemessen an deinen Einträgen', start: 'ab Trainingsstart' };
+function gymSpan(A, now) {
+  let from, to, src;
+  if (A.act0) { from = A.startedAt <= A.act0 && A.act0 - A.startedAt <= 20 * 6e4 ? A.startedAt : A.act0 - 3 * 6e4; to = A.act1 || A.act0; src = 'eintraege'; }
+  else { from = A.startedAt; to = now; src = 'start'; }
+  const lo = from - 30 * 6e4, hi = to + 15 * 6e4;
+  const mus = (S.musLog || []).filter(([x, y]) => y >= lo && x <= hi);
+  if (mus.length) {
+    from = Math.min(from, Math.max(lo, Math.min(...mus.map((m) => m[0]))));
+    to = Math.max(to, Math.min(hi, Math.max(...mus.map((m) => m[1]))));
+    src = 'musik';
+  }
+  return { from, to: Math.max(to, from + 6e4), src };
+}
+const woSpan = (w) => (Number.isFinite(w.gymFrom) && Number.isFinite(w.gymTo) && w.gymTo > w.gymFrom ? [w.gymFrom, w.gymTo] : [w.startedAt, w.endedAt]);
+const woMin = (w) => { const [x, y] = woSpan(w); return Math.max(1, Math.round((y - x) / 6e4)); };
+function woAct() { const A = S.active; if (!A) return; const n = Date.now(); if (!A.act0) A.act0 = n; A.act1 = n; }
+
+// ---------- TRAININGSMUSIK ----------
+const muss = () => (MEDIA || []).filter((m) => m.kind === 'mus');
+let MUS = null; // { el, url, q: [ids], i, errs, mk }
+let musEditing = false;
+const ICO = {
+  prev: '<svg viewBox="0 0 24 24"><path d="M6 5v14M18 5.5 9 12l9 6.5z"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M18 5v14M6 5.5 15 12l-9 6.5z"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13M16 5.5v13"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
+};
+function shuffled(ids) { const q = ids.slice(); for (let i = q.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q[i], q[j]] = [q[j], q[i]]; } return q; }
+// remember when music played; pauses up to 3 minutes stay one stretch
+function musMark() {
+  if (!S) return;
+  const now = Date.now(), L = S.musLog || (S.musLog = []), last = L[L.length - 1];
+  if (last && now - last[1] <= 3 * 6e4) last[1] = now; else L.push([now, now]);
+  if (L.length > 60) L.splice(0, L.length - 60);
+  saveSoon();
+}
+async function musStart(firstId) {
+  if (AUD || MED) { toast('Erst die Meditation beenden'); return; }
+  if (!MEDIA) await mediaLoad();
+  const list = muss(); if (!list.length) return;
+  if (MUS) musStop(true);
+  let q = shuffled(list.map((m) => m.id));
+  if (firstId && q.includes(firstId)) q = [firstId].concat(q.filter((x) => x !== firstId));
+  const el = new Audio();
+  MUS = { el, url: null, q, i: 0, errs: 0, mk: 0 };
+  el.addEventListener('play', () => { musMark(); if (MUS && MUS.el === el) MUS.mk = Date.now(); musUI(); });
+  el.addEventListener('pause', () => { musMark(); musUI(); });
+  el.addEventListener('timeupdate', () => { if (!MUS || MUS.el !== el) return; if (Date.now() - MUS.mk > 15000) { MUS.mk = Date.now(); musMark(); } });
+  el.addEventListener('ended', () => { if (MUS && MUS.el === el) musGo(1); });
+  el.addEventListener('error', () => {
+    if (!MUS || MUS.el !== el || !el.getAttribute('src')) return;
+    MUS.errs++;
+    if (MUS.errs >= MUS.q.length) { toast('Die Musik lässt sich nicht abspielen'); musStop(); } else musGo(1);
+  });
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.setActionHandler('play', () => { if (MUS) MUS.el.play().catch(() => {}); });
+      navigator.mediaSession.setActionHandler('pause', () => { if (MUS) MUS.el.pause(); });
+      navigator.mediaSession.setActionHandler('nexttrack', () => musGo(1));
+      navigator.mediaSession.setActionHandler('previoustrack', () => musBack());
+    } catch (e) { /* ignore */ }
+  }
+  render();
+  await musLoad();
+}
+async function musLoad() {
+  const M = MUS; if (!M) return;
+  const id = M.q[M.i];
+  let b = null;
+  try { b = await mediaBlob(id); } catch (e) { b = null; }
+  if (MUS !== M) return;
+  if (!b) { M.errs++; if (M.errs >= M.q.length) { toast('Die Musik lässt sich nicht abspielen'); musStop(); return; } M.i = (M.i + 1) % M.q.length; return musLoad(); }
+  if (M.url) URL.revokeObjectURL(M.url);
+  M.url = URL.createObjectURL(b);
+  M.el.src = M.url;
+  const m = mediaMeta(id);
+  if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = new MediaMetadata({ title: m ? m.name : 'Musik', artist: 'Trainingsmusik' }); } catch (e) { /* ignore */ } }
+  musUI();
+  M.el.play().then(() => { if (MUS === M) M.errs = 0; }).catch(() => musUI()); // if the phone blocks it, the play button is there
+}
+function musGo(d) {
+  if (!MUS) return;
+  MUS.i += d;
+  if (MUS.i >= MUS.q.length) { MUS.q = shuffled(MUS.q); MUS.i = 0; } // all heard: new order, keeps going
+  if (MUS.i < 0) MUS.i = 0;
+  musLoad();
+}
+function musBack() { if (!MUS) return; if ((MUS.el.currentTime || 0) > 5 || MUS.i === 0) { MUS.el.currentTime = 0; MUS.el.play().catch(() => {}); } else musGo(-1); }
+function musStop(quiet) {
+  if (!MUS) return;
+  const M = MUS;
+  MUS = null;
+  try { M.el.pause(); } catch (e) { /* ignore */ }
+  M.el.removeAttribute('src');
+  setTimeout(() => { if (M.url) URL.revokeObjectURL(M.url); }, 1000);
+  if ('mediaSession' in navigator) {
+    try { navigator.mediaSession.metadata = null; ['play', 'pause', 'nexttrack', 'previoustrack'].forEach((k) => navigator.mediaSession.setActionHandler(k, null)); } catch (e) { /* ignore */ }
+  }
+  if (!quiet) render();
+}
+function musUI() {
+  if (!MUS) return;
+  const m = mediaMeta(MUS.q[MUS.i]);
+  const t = $('#musT'); if (t) t.textContent = m ? m.name : '';
+  const p = $('#musP'); if (p) { p.innerHTML = MUS.el.paused ? ICO.play : ICO.pause; p.setAttribute('aria-label', MUS.el.paused ? 'Abspielen' : 'Pause'); }
+}
+function musBar() {
+  if (!MUS) return '';
+  const m = mediaMeta(MUS.q[MUS.i]), paused = MUS.el.paused;
+  return `<div class="mus-bar"><div class="grow mus-tt"><span class="tiny">Trainingsmusik</span><b id="musT">${esc(m ? m.name : '')}</b></div>
+    <button data-a="musPrev" aria-label="Zurück">${ICO.prev}</button><button data-a="musToggle" id="musP" class="mus-main" aria-label="${paused ? 'Abspielen' : 'Pause'}">${paused ? ICO.play : ICO.pause}</button><button data-a="musNext" aria-label="Nächster Titel">${ICO.next}</button><button data-a="musStop" aria-label="Musik aus">${ICO.stop}</button></div>`;
+}
+function musCard() {
+  const list = muss(), min = Math.round(list.reduce((s, m) => s + (m.dur > 0 ? m.dur : 0), 0) / 60);
+  return `<article class="card"><h3>Trainingsmusik</h3>
+    ${list.length ? `<p class="small muted">${list.length} ${list.length === 1 ? 'Titel' : 'Titel'}${min ? ` · ${min} Min.` : ''} · zufällige Reihenfolge, läuft auch bei ausgeschaltetem Bildschirm</p>
+      ${MUS ? '' : `<button class="btn block" data-a="musPlay">Musik starten</button>`}`
+    : '<p class="small muted">Lade deine Gym-Musik aufs Handy. Sie läuft auch bei ausgeschaltetem Bildschirm, und die App misst damit deine Zeit im Gym.</p>'}
+    <label class="btn ghost block file-btn" for="musUp" style="margin-top:8px">+ Musik hinzufügen</label>
+    <input type="file" id="musUp" accept="audio/*" multiple hidden data-f="musUp">
+    ${list.length ? `<details class="mus-list" ${musEditing ? 'open' : ''}><summary>Titel verwalten (${list.length})</summary>${list.map((m) => `<div class="mus-row">
+      <button class="mus-go" data-a="musPlay" data-i="${esc(m.id)}" aria-label="Diesen Titel zuerst spielen">${ICO.play}</button>
+      <input type="text" maxlength="80" value="${esc(m.name)}" data-f="musName" data-i="${esc(m.id)}" aria-label="Name">
+      <button class="link" data-a="musDel" data-i="${esc(m.id)}" style="color:#b33a2f">Entfernen</button></div>`).join('')}</details>` : ''}
+    <p class="tiny" style="margin-bottom:0">Gym-Zeit: Musik zählt ab bis zu 30 Min. vor deinem ersten Eintrag und bis 15 Min. nach dem letzten. Ohne Musik zählen deine Einträge.</p>
+  </article>`;
+}
+async function addMusic(files) {
+  if (mediaBusy || !files.length) return;
+  mediaBusy = true;
+  let ok = 0, bad = 0, full = false;
+  try {
+    if (!MEDIA) await mediaLoad();
+    for (const f of files) {
+      if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm)$/i.test(f.name)) { bad++; continue; }
+      toast(`Musik wird gespeichert … ${ok + bad + 1}/${files.length}`);
+      if (!(await roomFor(f.size))) { full = true; break; }
+      const dur = await audioDur(f);
+      if (!dur) { bad++; continue; }
+      await mediaPut({ id: uid(), kind: 'mus', name: str(f.name).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').trim().slice(0, 80) || 'Titel', type: f.type, size: f.size, added: Date.now(), dur, cap: '' }, f);
+      ok++;
+    }
+    toast(full ? `Kein Platz mehr auf dem Handy${ok ? ` · ${ok} gespeichert` : ''}` : ok ? `${ok} ${ok === 1 ? 'Titel' : 'Titel'} gespeichert${bad ? ` · ${bad} ließ sich nicht abspielen` : ''}` : 'Diese Datei kann das Handy nicht abspielen');
+  } catch (e) { toast('Speichern fehlgeschlagen'); }
+  mediaBusy = false;
+  render();
+}
+
 // ---------- TRAINING ----------
 let preBefore = null;
 let lastSummary = null;
@@ -598,7 +755,7 @@ function vTraining() {
   const mins = Math.max(10, Math.round(plan.concat(xs.map((id) => Object.assign({ id, rest: EX[id].rest }, target(id, ph)))).reduce((s, t) => s + t.sets * ((t.rest || 90) + 45), 0) / 300) * 5);
   const recent = S.workouts.slice(-6).reverse();
   const gap = daysSinceTraining(), lastPh = S.workouts.length ? S.workouts[S.workouts.length - 1].phase : ph;
-  return `
+  return `${musBar()}
   ${lastSummary ? `<article class="card soft"><h3>Gespeichert ✓</h3><p class="small" style="margin:0">${lastSummary}</p></article>` : ''}
   ${!lastSummary && gap != null && gap >= PAUSE_DAYS ? `<article class="card soft"><h3>Schön, dass du wieder da bist</h3><p class="small" style="margin:0">Dein letztes Training war vor ${gap} Tagen. Die Vorschläge sind heute etwa 10 % leichter, damit du sauber wieder reinkommst. Nächstes Mal geht es normal weiter.</p></article>` : ''}
   ${!lastSummary && P.legacy && ph > lastPh ? `<article class="card hi"><div class="card-when">Neue Phase</div><h3>Phase ${ph}: ${PHASE_NAME[ph]}</h3><p class="small" style="margin:0">${PHASE_INFO[ph]}</p></article>` : ''}
@@ -612,6 +769,7 @@ function vTraining() {
     ${xs.map((id) => { const t = target(id, ph); return `<div class="ex-row"><div class="th">${thumbSVG(id)}</div><div class="grow"><div class="nm">${EX[id].name} <span class="xtag">dazu</span></div><div class="tiny">${t.sets} × ${t.lo}–${t.hi} ${repUnit(id)}</div></div><button class="x-rm" data-a="exRm" data-i="${esc(id)}" aria-label="Wieder entfernen">✕</button></div>`; }).join('')}
     <button class="link" data-a="exPick">+ Übung für heute dazu</button>
   </article>
+  ${musCard()}
   <article class="card">
     <h3>Anspannung vorher</h3>
     <p class="tiny" style="margin-bottom:10px">Ein Tipp genügt. Nach dem Training fragt die App noch einmal.</p>
@@ -620,13 +778,13 @@ function vTraining() {
     ${keys.length === 2 ? keys.filter((k) => k !== day).map((k) => `<button class="link" data-a="swapDay" data-day="${esc(k)}">Stattdessen ${esc(dayLabel(P, k))}</button>`).join('') : `<details class="swap"><summary>Anderen Tag wählen</summary><div class="chips" style="margin-top:8px">${keys.filter((k) => k !== day).map((k) => `<button class="chip" data-a="swapDay" data-day="${esc(k)}">${esc(dayLabel(P, k))}</button>`).join('')}</div></details>`}
   </article>
   <article class="card soft"><h3>Satz-Ritual</h3><p class="small" style="margin:0">Gleicher Aufbau · zwei tiefe Atemzüge · dein Stichwort · erst dann starten.</p></article>
-  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><button class="li li-btn" data-a="woEdit" data-w="${esc(woKey(x))}"><div class="grow"><b>${woLabel(x)}</b> · ${fmtShort(x.date)}<div class="tiny">${Math.round((x.endedAt - x.startedAt) / 60000)} Min. · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div><span class="chev">›</span></button></li>`).join('')}</ul></article><p class="tiny">Tippen zum Korrigieren oder Löschen.</p>` : ''}`;
+  ${recent.length ? `<h2>Letzte Einheiten</h2><article class="card"><ul class="list">${recent.map((x) => `<li><button class="li li-btn" data-a="woEdit" data-w="${esc(woKey(x))}"><div class="grow"><b>${woLabel(x)}</b> · ${fmtShort(x.date)}<div class="tiny">${woMin(x)} Min. im Gym · Anspannung ${esc(x.before ?? '–')} → ${esc(x.after ?? '–')}</div></div><span class="chev">›</span></button></li>`).join('')}</ul></article><p class="tiny">Tippen zum Korrigieren oder Löschen.</p>` : ''}`;
 }
 function vWorkout() {
   const A = S.active, id = A.exIds[A.idx], ex = EX[id], t = tgOf(A, id), sets = A.sets[id];
   const last = A.idx === A.exIds.length - 1, isX = (A.xids || []).includes(id), canRm = isX && !sets.some((s) => s.done);
   const q = encodeURIComponent(ex.video);
-  return `
+  return `${musBar()}
   <div class="wo-top">
     <div class="dots">${A.exIds.map((x, i) => `<i class="${i === A.idx ? 'c' : A.sets[x].every((s) => s.done) ? 'd' : ''}"></i>`).join('')}</div>
     <span class="tiny">${woLabel(A)} · ${A.idx + 1}/${A.exIds.length}</span>
@@ -687,9 +845,11 @@ function stepper(k, i, v, unit) {
 function vFinish() {
   const A = S.active;
   const doneSets = A.exIds.reduce((n, id) => n + A.sets[id].filter((s) => s.done).length, 0);
-  return `
+  const g = gymSpan(A, Date.now()), gm = Math.max(1, Math.round((g.to - g.from) / 6e4));
+  return `${musBar()}
   <h1>Geschafft</h1>
-  <p class="lead">${doneSets} ${doneSets === 1 ? "Satz" : "Sätze"} in ${Math.max(1, Math.round((Date.now() - A.startedAt) / 60000))} Min.</p>
+  <p class="lead" style="margin-bottom:4px">${doneSets} ${doneSets === 1 ? "Satz" : "Sätze"} · ${gm} Min. im Gym</p>
+  <p class="tiny">${GYM_SRC[g.src]}</p>
   <article class="card"><h3>Anspannung jetzt</h3><p class="tiny" style="margin-bottom:10px">Vorher: ${A.before ?? '–'}</p>${scaleChips('post', A.after)}</article>
   <article class="card"><label class="f" style="margin-top:0" for="wonote">Notiz <small>Was lief gut, was zwickt? Optional.</small></label>
     <textarea id="wonote" data-f="woNote" placeholder="z. B. Schulter links etwas gespürt">${esc(A.note || '')}</textarea>
@@ -1458,7 +1618,7 @@ const mediaMeta = (id) => (MEDIA || []).find((m) => m.id === id);
 async function mediaLoad() {
   let list = null;
   try { list = await decStore(await idbGet('mediaIdx')); } catch (e) { list = null; }
-  MEDIA = (Array.isArray(list) ? list : []).filter((m) => isObj(m) && typeof m.id === 'string' && (m.kind === 'img' || m.kind === 'aud')).map((m) => ({
+  MEDIA = (Array.isArray(list) ? list : []).filter((m) => isObj(m) && typeof m.id === 'string' && (m.kind === 'img' || m.kind === 'aud' || m.kind === 'mus')).map((m) => ({
     id: m.id, kind: m.kind, name: str(m.name).slice(0, 80), type: str(m.type), size: numOr(m.size, 0), added: numOr(m.added, 0), dur: numOr(m.dur, 0), cap: str(m.cap).slice(0, 140), theme: str(m.theme).slice(0, 20),
   }));
 }
@@ -1697,6 +1857,7 @@ let audEditing = false;
 const audPlayed = () => { if (!AUD) return 0; const r = AUD.el.played; let s = 0; for (let i = 0; i < r.length; i++) s += r.end(i) - r.start(i); return s; };
 async function audStart(id) {
   if (MED || AUD) return;
+  if (MUS && !MUS.el.paused) MUS.el.pause();
   const m = auds().find((x) => x.id === id); if (!m) return;
   const el = new Audio();
   AUD = { id, name: m.name, theme: m.theme, el, url: null, date: today(), savedAt: 0 };
@@ -1890,7 +2051,7 @@ function ztEvents(d) {
   const at = (ts, fb) => (Number.isFinite(ts) && dOf(ts) === d ? ts : base + fb * 36e5);
   S.checks.forEach((c) => { if (dOf(c.ts) === d) ev.push({ ts: c.ts, k: 'ans', v: c.level, t: `Anspannung ${c.level}`, s: c.src === 'med' ? 'nach der Meditation' : 'Check-in' }); });
   S.workouts.filter((w) => w.date === d).forEach((w) => {
-    const st = at(w.startedAt, 18), en = Number.isFinite(w.endedAt) && w.endedAt > st ? w.endedAt : st + 45 * 6e4;
+    const [w0, w1] = woSpan(w), st = at(w0, 18), en = Number.isFinite(w1) && w1 > st ? w1 : st + 45 * 6e4;
     const sets = Object.values(w.sets || {}).reduce((a, l) => a + (l || []).filter((x) => x.done).length, 0);
     ev.push({ ts: st, end: en, k: 'train', t: `Training · ${woLabel(w)}`, s: `${Math.round((en - st) / 6e4)} Min. · ${sets} ${sets === 1 ? 'Satz' : 'Sätze'}`, w: woKey(w) });
     if (w.before) ev.push({ ts: st, o: -1, k: 'ans', v: w.before, t: `Anspannung ${w.before}`, s: 'vor dem Training' });
@@ -2214,7 +2375,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 18</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 19</p>`;
 }
 
 // ---------- views registry ----------
@@ -2224,6 +2385,7 @@ const AFTER = {
   verlauf: () => { lineChart('chTension', tensionSeries(), [1, 10]); lineChart('chLift', liftSeries(liftSel)); },
   meditation: () => { if (MED) medTick(); if (AUD) audUI(); },
   heute: () => fillMedia(),
+  training: () => { if (!MEDIA) mediaLoad().then(() => { if (route === 'training' && muss().length) render(); }).catch(() => {}); },
   tagebuch: () => jFocusNow(),
   bilder: () => fillMedia(),
   zeit: () => ztChart(),
@@ -2261,17 +2423,17 @@ const ACT = {
     const A = S.active, id = A.exIds[A.idx], ex = EX[id], s = A.sets[id][Number(d.i)];
     if (d.k === 'kg') s.kg = Math.max(0, Math.round(((Number(s.kg) || 0) + Number(d.d) * (ex.inc || 1)) * 100) / 100);
     else s.reps = Math.max(0, (Number(s.reps) || 0) + Number(d.d) * (ex.kind === 'carry' ? 5 : 1));
-    save(); render();
+    woAct(); save(); render();
   },
   setDone: (d) => {
     const A = S.active, id = A.exIds[A.idx], arr = A.sets[id], s = arr[Number(d.i)];
-    s.done = !s.done;
+    s.done = !s.done; woAct();
     // carry the weight forward to later sets that are still empty
     if (s.done && s.kg != null) arr.slice(Number(d.i) + 1).forEach((x) => { if (x.kg == null) x.kg = s.kg; });
     save(); render();
     if (s.done) { buzz(40); startRest(tgOf(A, id).rest || EX[id].rest); }
   },
-  addSet: () => { const A = S.active, id = A.exIds[A.idx], arr = A.sets[id], l = arr[arr.length - 1]; arr.push({ kg: l ? l.kg : null, reps: l ? l.reps : 8, done: false }); save(); render(); },
+  addSet: () => { const A = S.active, id = A.exIds[A.idx], arr = A.sets[id], l = arr[arr.length - 1]; arr.push({ kg: l ? l.kg : null, reps: l ? l.reps : 8, done: false }); woAct(); save(); render(); },
   woPrev: () => { S.active.idx = Math.max(0, S.active.idx - 1); save(); render(); window.scrollTo(0, 0); },
   woNext: () => { S.active.idx = Math.min(S.active.exIds.length - 1, S.active.idx + 1); save(); render(); window.scrollTo(0, 0); },
   woFinish: () => { S.active.finishing = true; REST = null; tickRest(); save(); render(); window.scrollTo(0, 0); },
@@ -2301,6 +2463,19 @@ const ACT = {
   lesMore: () => { const y = window.scrollY; lesShow += 60; $('#leslist').innerHTML = lesList(); window.scrollTo(0, y); },
   medSrc: (d) => { if (d.v !== 'timer' && d.v !== 'audio') return; S.settings.medSrc = d.v; audEditing = false; save(); render(); },
   audPlay: (d) => audStart(d.i),
+  musPlay: (d) => musStart(d.i),
+  musToggle: () => { if (!MUS) return; if (MUS.el.paused) MUS.el.play().catch(() => toast('Abspielen nicht möglich')); else MUS.el.pause(); },
+  musNext: () => musGo(1),
+  musPrev: () => musBack(),
+  musStop: () => musStop(),
+  musDel: (d, el) => arm(el, 'Nochmal tippen', async () => {
+    if (MUS && MUS.q.includes(d.i)) {
+      if (MUS.q.length === 1) musStop(true);
+      else { const cur = MUS.q[MUS.i] === d.i; MUS.q = MUS.q.filter((x) => x !== d.i); if (MUS.i >= MUS.q.length) MUS.i = 0; if (cur) musLoad(); }
+    }
+    try { await mediaDel(d.i); } catch (e) { toast('Löschen fehlgeschlagen'); }
+    musEditing = true; render();
+  }),
   audToggle: () => { if (!AUD) return; if (AUD.el.paused) AUD.el.play().catch(() => toast('Abspielen nicht möglich')); else AUD.el.pause(); },
   audStop: () => audFinish(false),
   audEdit: () => { audEditing = !audEditing; render(); },
@@ -2372,9 +2547,10 @@ const ACT = {
     const A = S.active; const sets = {};
     A.exIds.forEach((id) => { sets[id] = A.sets[id]; });
     const w = { id: A.id, plan: A.plan || 'start', date: A.date, day: A.day, week: A.week, phase: A.phase, sets, before: A.before ?? null, after: A.after ?? null, note: A.note || '', startedAt: A.startedAt, endedAt: Date.now() };
+    const g = gymSpan(A, w.endedAt); w.gymFrom = g.from; w.gymTo = g.to; w.gymSrc = g.src;
     S.workouts.push(w); S.active = null; save();
     const ups = A.exIds.filter((id) => !EX[id].bw && A.sets[id].length && A.sets[id].every((s) => s.done && Number(s.reps) >= tgOf(A, id).hi)).map((id) => EX[id].name);
-    lastSummary = `${woLabel(w)} · ${Math.round((w.endedAt - w.startedAt) / 60000)} Min. · Anspannung ${w.before ?? '–'} → ${w.after ?? '–'}${ups.length ? `<br>Nächstes Mal mehr Gewicht: ${ups.join(', ')}` : ''}`;
+    lastSummary = `${woLabel(w)} · ${woMin(w)} Min. im Gym · Anspannung ${w.before ?? '–'} → ${w.after ?? '–'}${ups.length ? `<br>Nächstes Mal mehr Gewicht: ${ups.join(', ')}` : ''}`;
     render(); window.scrollTo(0, 0);
   },
   restAdd: () => { if (REST) { REST.end += 30000; REST.rang = false; tickRest(); } },
@@ -2385,6 +2561,7 @@ const ACT = {
   medDefault: () => { if (MEDSEL.min) S.settings.medMin = MEDSEL.min; if (MEDSEL.mode) S.settings.medMode = MEDSEL.mode; changed(); save(); toast('Als Standard gespeichert'); render(); },
   medStart: () => {
     if (AUD || MED) return;
+    if (MUS && !MUS.el.paused) MUS.el.pause();
     const total = (MEDSEL.min || S.settings.medMin) * 60;
     MED = { total, end: Date.now() + total * 1000, mode: MEDSEL.mode || S.settings.medMode, paused: false, seg: 0, date: today() };
     MED.iv = setInterval(medTick, 500);
@@ -2886,7 +3063,7 @@ function vLock() {
   </div></div>`;
 }
 const lockTimeoutMs = () => { const m = LOCK ? LOCK.timeout : 5; return (S && S.active ? Math.max(m, 30) : m) * 60e3; };
-const RAPID = new Set(['pk', 'pdel', 'adj', 'restAdd', 'vwStep']); // buttons people tap quickly on purpose
+const RAPID = new Set(['pk', 'pdel', 'adj', 'restAdd', 'vwStep', 'musNext', 'musPrev']); // buttons people tap quickly on purpose
 let lastTap = { k: '', t: 0 };
 document.addEventListener('click', (e) => {
   if (e.target.closest('label[for=imp], label.file-btn')) dialogUntil = Date.now() + 10 * 60e3; // file picker opens
@@ -2903,7 +3080,7 @@ document.addEventListener('click', (e) => {
 
 // ---------- inputs ----------
 const FIELD = {
-  setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = toVal(v); saveSoon(); },
+  setval: (v, d) => { const A = S.active, s = A.sets[A.exIds[A.idx]][Number(d.i)]; s[d.k] = toVal(v); woAct(); saveSoon(); },
   weSet: (v, d) => { const w = findWo(d.w); if (!w || !w.sets[d.x] || !w.sets[d.x][Number(d.i)]) return; w.sets[d.x][Number(d.i)][d.k] = toVal(v); w.edited = Date.now(); saveSoon(); },
   weNote: (v, d) => { const w = findWo(d.w); if (!w) return; w.note = v; w.edited = Date.now(); saveSoon(); },
   woNote: (v) => { S.active.note = v; saveSoon(); },
@@ -2918,6 +3095,7 @@ const FIELD = {
   jPick: (v) => { if (isDay(v) && v <= today() && v !== jDate) { jDate = v; jStep = 0; render(); } },
   start: (v) => { if (isDay(v)) { S.settings.start = v; changed(); save(); } },
   imgCap: (v, d) => { const m = mediaMeta(d.i); if (m) { m.cap = v.slice(0, 140); idxSoon(); } },
+  musName: (v, d) => { const m = mediaMeta(d.i); if (m) { m.name = v.slice(0, 80) || 'Titel'; idxSoon(); musUI(); } },
   audName: (v, d) => { const m = mediaMeta(d.i); if (m) { m.name = v.slice(0, 80) || 'Audio'; idxSoon(); } },
   nxName: (v) => { NX.name = v; },
   audTheme: (v, d) => { const m = mediaMeta(d.i); if (m) { m.theme = MODES[v] ? v : ''; idxSoon(); } },
@@ -2933,11 +3111,11 @@ document.addEventListener('change', (e) => {
   if (el.dataset && el.dataset.f === 'pwShow') document.querySelectorAll('#sheet .pw').forEach((i) => { i.type = el.checked ? 'text' : 'password'; });
   if (el.dataset && el.dataset.f === 'encToggle') { S.settings.encBackup = el.checked; save(); render(); }
   if (el.dataset && el.dataset.f === 'start') render();
-  if (el.dataset && (el.dataset.f === 'imgUp' || el.dataset.f === 'audUp')) {
+  if (el.dataset && (el.dataset.f === 'imgUp' || el.dataset.f === 'audUp' || el.dataset.f === 'musUp')) {
     dialogUntil = 0;
     const files = el.files ? [...el.files] : [];
     el.value = '';
-    if (el.dataset.f === 'imgUp') addImages(files); else addAudio(files[0], el.dataset.t);
+    if (el.dataset.f === 'imgUp') addImages(files); else if (el.dataset.f === 'musUp') addMusic(files); else addAudio(files[0], el.dataset.t);
   }
   if (el.dataset && el.dataset.f === 'planUp') {
     dialogUntil = 0;

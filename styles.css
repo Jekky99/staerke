@@ -547,3 +547,16 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .med-aff { text-align: center; font-size: 22px; line-height: 1.4; font-weight: 650; max-width: 420px; margin: 18px auto 0; min-height: 3.6em; animation: motivIn .6s ease; }
 .aff-list { margin: 8px 0 0; padding-left: 22px; }
 .aff-list li { margin: 3px 0; }
+
+/* v19: training music */
+.mus-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 2px; margin: 0 0 12px; padding: 8px 8px 8px 14px; border-radius: var(--r); background: var(--night); color: var(--night-ink); }
+.mus-tt { min-width: 0; display: flex; flex-direction: column; }
+.mus-tt .tiny { color: var(--night-muted); margin: 0; }
+.mus-tt b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mus-bar button { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; padding: 0; }
+.mus-bar button.mus-main { width: 46px; height: 46px; background: var(--night-2); }
+.mus-bar svg, .mus-go svg { width: 22px; height: 22px; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.mus-list { margin-top: 10px; }
+.mus-row { display: grid; grid-template-columns: 40px minmax(0,1fr) auto; gap: 8px; align-items: center; margin: 8px 0; }
+.mus-go { width: 40px; height: 40px; border-radius: 50%; border: 1.5px solid var(--line); background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; padding: 0; }
+.mus-go svg { width: 18px; height: 18px; }

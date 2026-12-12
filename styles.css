@@ -549,7 +549,7 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .aff-list li { margin: 3px 0; }
 
 /* v19: training music */
-.mus-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 2px; margin: 0 0 12px; padding: 8px 8px 8px 14px; border-radius: var(--r); background: var(--night); color: var(--night-ink); }
+.mus-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 12px; padding: 8px 8px 8px 14px; border-radius: var(--r); background: var(--night); color: var(--night-ink); }
 .mus-tt { min-width: 0; display: flex; flex-direction: column; }
 .mus-tt .tiny { color: var(--night-muted); margin: 0; }
 .mus-tt b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -573,3 +573,10 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .pe-num label { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .pe-num input { text-align: center; }
 .pe-num small { color: var(--muted, #6b7280); font-size: 12px; text-align: center; }
+
+/* v21: music running time */
+.mus-prog { flex-basis: 100%; display: flex; align-items: center; gap: 10px; padding: 4px 6px 0 0; }
+.mus-prog input[type=range] { flex: 1; min-width: 0; height: 28px; margin: 0; padding: 0; background: none; border: 0; accent-color: var(--accent); }
+.mus-prog span { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--night-muted); }
+.mus-nm { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mus-nm .tiny { margin: 0 0 0 4px; font-variant-numeric: tabular-nums; }

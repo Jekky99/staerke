@@ -662,6 +662,18 @@ function woAct() { const A = S.active; if (!A) return; const n = Date.now(); if 
 const muss = () => (MEDIA || []).filter((m) => m.kind === 'mus');
 let MUS = null; // { el, url, q: [ids], i, errs, mk }
 let musEditing = false;
+// 1:02:33 for long mixes, 4:05 for songs
+const hms = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`; };
+// 2 Std. 5 Min. for totals
+const hmin = (s) => { const t = Math.round((s || 0) / 60), h = Math.floor(t / 60), m = t % 60; return h ? `${h} Std.${m ? ` ${m} Min.` : ''}` : `${t} Min.`; };
+const musDur = () => { const d = MUS && MUS.el.duration; if (Number.isFinite(d) && d > 0) return d; const m = MUS && mediaMeta(MUS.q[MUS.i]); return m && m.dur > 0 ? m.dur : 0; };
+function musTime() {
+  if (!MUS) return;
+  const cur = MUS.el.currentTime || 0, dur = musDur();
+  const t = $('#musTime'); if (t) t.textContent = dur ? `${hms(cur)} / ${hms(dur)}` : hms(cur);
+  const r = $('#musSeek');
+  if (r && document.activeElement !== r) { r.max = String(Math.round(dur) || 1); r.value = String(Math.round(cur)); r.disabled = !dur; }
+}
 const ICO = {
   prev: '<svg viewBox="0 0 24 24"><path d="M6 5v14M18 5.5 9 12l9 6.5z"/></svg>',
   next: '<svg viewBox="0 0 24 24"><path d="M18 5v14M6 5.5 15 12l-9 6.5z"/></svg>',
@@ -689,7 +701,8 @@ async function musStart(firstId) {
   MUS = { el, url: null, q, i: 0, errs: 0, mk: 0 };
   el.addEventListener('play', () => { musMark(); if (MUS && MUS.el === el) MUS.mk = Date.now(); musUI(); });
   el.addEventListener('pause', () => { musMark(); musUI(); });
-  el.addEventListener('timeupdate', () => { if (!MUS || MUS.el !== el) return; if (Date.now() - MUS.mk > 15000) { MUS.mk = Date.now(); musMark(); } });
+  el.addEventListener('loadedmetadata', () => { if (MUS && MUS.el === el) musTime(); });
+  el.addEventListener('timeupdate', () => { if (!MUS || MUS.el !== el) return; musTime(); if (Date.now() - MUS.mk > 15000) { MUS.mk = Date.now(); musMark(); } });
   el.addEventListener('ended', () => { if (MUS && MUS.el === el) musGo(1); });
   el.addEventListener('error', () => {
     if (!MUS || MUS.el !== el || !el.getAttribute('src')) return;
@@ -747,24 +760,27 @@ function musUI() {
   const m = mediaMeta(MUS.q[MUS.i]);
   const t = $('#musT'); if (t) t.textContent = m ? m.name : '';
   const p = $('#musP'); if (p) { p.innerHTML = MUS.el.paused ? ICO.play : ICO.pause; p.setAttribute('aria-label', MUS.el.paused ? 'Abspielen' : 'Pause'); }
+  musTime();
 }
 function musBar() {
   if (!MUS) return '';
   const m = mediaMeta(MUS.q[MUS.i]), paused = MUS.el.paused;
   return `<div class="mus-bar"><div class="grow mus-tt"><span class="tiny">Trainingsmusik</span><b id="musT">${esc(m ? m.name : '')}</b></div>
-    <button data-a="musPrev" aria-label="Zurück">${ICO.prev}</button><button data-a="musToggle" id="musP" class="mus-main" aria-label="${paused ? 'Abspielen' : 'Pause'}">${paused ? ICO.play : ICO.pause}</button><button data-a="musNext" aria-label="Nächster Titel">${ICO.next}</button><button data-a="musStop" aria-label="Musik aus">${ICO.stop}</button></div>`;
+    <button data-a="musPrev" aria-label="Zurück">${ICO.prev}</button><button data-a="musToggle" id="musP" class="mus-main" aria-label="${paused ? 'Abspielen' : 'Pause'}">${paused ? ICO.play : ICO.pause}</button><button data-a="musNext" aria-label="Nächster Titel">${ICO.next}</button><button data-a="musStop" aria-label="Musik aus">${ICO.stop}</button>
+    <div class="mus-prog"><input type="range" id="musSeek" min="0" max="${Math.round(musDur()) || 1}" step="1" value="${Math.round(MUS.el.currentTime || 0)}" data-f="musSeek" aria-label="Position im Titel" ${musDur() ? '' : 'disabled'}>
+      <span id="musTime">${musDur() ? `${hms(MUS.el.currentTime)} / ${hms(musDur())}` : hms(MUS.el.currentTime)}</span></div></div>`;
 }
 function musCard() {
-  const list = muss(), min = Math.round(list.reduce((s, m) => s + (m.dur > 0 ? m.dur : 0), 0) / 60);
+  const list = muss(), tot = list.reduce((s, m) => s + (m.dur > 0 ? m.dur : 0), 0);
   return `<article class="card"><h3>Trainingsmusik</h3>
-    ${list.length ? `<p class="small muted">${list.length} ${list.length === 1 ? 'Titel' : 'Titel'}${min ? ` · ${min} Min.` : ''} · zufällige Reihenfolge, läuft auch bei ausgeschaltetem Bildschirm</p>
+    ${list.length ? `<p class="small muted">${list.length} ${list.length === 1 ? 'Titel' : 'Titel'}${tot >= 60 ? ` · zusammen ${hmin(tot)}` : ''} · zufällige Reihenfolge, läuft auch bei ausgeschaltetem Bildschirm</p>
       ${MUS ? '' : `<button class="btn block" data-a="musPlay">Musik starten</button>`}`
     : '<p class="small muted">Lade deine Gym-Musik aufs Handy. Sie läuft auch bei ausgeschaltetem Bildschirm, und die App misst damit deine Zeit im Gym.</p>'}
     <label class="btn ghost block file-btn" for="musUp" style="margin-top:8px">+ Musik hinzufügen</label>
     <input type="file" id="musUp" accept="audio/*" multiple hidden data-f="musUp">
     ${list.length ? `<details class="mus-list" ${musEditing ? 'open' : ''}><summary>Titel verwalten (${list.length})</summary>${list.map((m) => `<div class="mus-row">
       <button class="mus-go" data-a="musPlay" data-i="${esc(m.id)}" aria-label="Diesen Titel zuerst spielen">${ICO.play}</button>
-      <input type="text" maxlength="80" value="${esc(m.name)}" data-f="musName" data-i="${esc(m.id)}" aria-label="Name">
+      <div class="mus-nm"><input type="text" maxlength="80" value="${esc(m.name)}" data-f="musName" data-i="${esc(m.id)}" aria-label="Name">${m.dur > 0 ? `<span class="tiny">${hms(m.dur)}</span>` : ''}</div>
       <button class="link" data-a="musDel" data-i="${esc(m.id)}" style="color:#b33a2f">Entfernen</button></div>`).join('')}</details>` : ''}
     <p class="tiny" style="margin-bottom:0">Gym-Zeit: Musik zählt ab bis zu 30 Min. vor deinem ersten Eintrag und bis 15 Min. nach dem letzten. Ohne Musik zählen deine Einträge.</p>
   </article>`;
@@ -2518,7 +2534,7 @@ function vEinstellungen() {
     </ol>
   </details>
   <button class="link" data-a="wipe" style="color:#b33a2f">Alle Daten auf diesem Gerät löschen</button>
-  <p class="tiny center">Stärke &amp; Verbindung · Version 20</p>`;
+  <p class="tiny center">Stärke &amp; Verbindung · Version 21</p>`;
 }
 
 // ---------- views registry ----------
@@ -3341,6 +3357,7 @@ const FIELD = {
   jPick: (v) => { if (isDay(v) && v <= today() && v !== jDate) { jDate = v; jStep = 0; render(); } },
   start: (v) => { if (isDay(v)) { S.settings.start = v; changed(); save(); } },
   imgCap: (v, d) => { const m = mediaMeta(d.i); if (m) { m.cap = v.slice(0, 140); idxSoon(); } },
+  musSeek: (v) => { if (!MUS) return; const n = Number(v); if (Number.isFinite(n)) { MUS.el.currentTime = n; const t = $('#musTime'), d = musDur(); if (t) t.textContent = d ? `${hms(n)} / ${hms(d)}` : hms(n); } },
   musName: (v, d) => { const m = mediaMeta(d.i); if (m) { m.name = v.slice(0, 80) || 'Titel'; idxSoon(); musUI(); } },
   audName: (v, d) => { const m = mediaMeta(d.i); if (m) { m.name = v.slice(0, 80) || 'Audio'; idxSoon(); } },
   nxName: (v) => { NX.name = v; },
